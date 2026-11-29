@@ -88,15 +88,6 @@ got away with it because their redraws were full-width or happened to be aligned
 invalidated area out to 8-pixel column boundaries (`x1 &= ~7`, `x2 |= 7`) before LVGL renders
 it. This fixes every script that uses the driver, and it costs almost nothing. Keep it.
 
-If any of this needs re-testing: `mpremote connect COM12 ...` (used throughout this project's
-development) only performs a **soft** reset (Python globals wiped, like Ctrl-D) — it does
-*not* free native ESP-IDF resources any more than a script's own soft-reset/re-run does (see
-"Hardware-state gotcha" below), so do an explicit `mpremote connect COM12 reset` + a few
-seconds' settle delay before any test script that constructs `SPI.Bus`/`SPIBus`/a display
-driver from scratch. Also remember the display panel's own GRAM is separate physical memory
-that persists across *any* ESP32 reset — leftover content from a previous script can easily be
-mistaken for a new test's own output unless the new script fills the entire screen itself.
-
 ## Touch driver architecture (`st77922_touch.py`)
 
 Touch is a **separate I2C peripheral** from the QSPI display bus (own pins, own address —
@@ -125,68 +116,20 @@ is `RstChip` ("notifies host that the touch controller should be reset") — `_g
 calls `hw_reset()` when it sees this set, which the original Freenove C++ source doesn't
 handle either.
 
-## Combining audio with the display/touch stack (`voice_recorder.py`)
+## Combining audio with the display/touch stack, and drawing to the panel directly
 
-`voice_recorder.py` is the first script to run audio and LVGL/touch in one process. These
-things surfaced on hardware that apply to any future combined script (e.g. a music player UI):
+Render-cost measurements (which widgets let audio keep up alongside LVGL, why LVGL is too slow
+for animation across many small areas) and the rules for writing to the panel yourself (8 px
+column alignment, native RGB565, the in-place byte swap, slicing `tx_color()` buffers, spreading
+big writes across ticks) are in the `fnk0104n-render-cost` skill: load it before writing an
+animated, direct-draw, or combined audio+UI script. Audio-only gotchas are in the
+`fnk0104n-audio` skill.
 
-Audio-only gotchas (codec, I2S, mic, SD card, WiFi with the mic) are in the `fnk0104n-audio`
-skill: load it before writing or debugging any audio code.
+## HTTPS on the board
 
-- **Render cost decides whether audio keeps up** (measured for `sound_meter.py`, 2026-10-30,
-  by timing `lv.task_handler()` with each widget alone, at a 10 Hz UI rate). Continuous I2S RX
-  plus per-frame analysis costs ~84ms of CPU per second. An `lv.chart` in `SHIFT` update mode
-  redraws the whole chart for every point: ~58ms per redraw at 220x340, or ~580ms/s. With the
-  rest of the UI, that saturated the CPU and the I2S callbacks fell behind, so only 10-17 of
-  21.5 frames/s arrived. This showed up as dropped audio, not as watchdog stalls. `CIRCULAR`
-  mode only redraws around the new point (~70ms/s). A 2x `transform_scale` label costs ~22ms
-  per text change, whatever the size of the box it sits in; an unscaled one is nearly free.
-  Budget these before adding a busy widget to an audio script.
-- **LVGL itself is too slow for animation across many small areas** (measured 2026-10-31 for
-  `spectrum_analyzer.py` by timing `lv.refr_now()`). Each dirty area costs ~3ms, however small:
-  1 area of 8x8 took 3.4ms, 32 of them took 111ms. Drawing costs ~1us per pixel: a 256x340 area
-  took 110ms, of which the flush was 21ms. 32 animated `lv.obj` bars cut the audio to 4-9 of
-  21.5 frames/s, and once hung the board so hard it needed a RESET press (no serial at all). The
-  fix: draw the animated region yourself (viper, into an `allocate_framebuffer(SPIRAM|DMA)`
-  buffer) and send it with the same synchronous `register_callback(None)` /
-  `_set_memory_location` / `tx_color` sequence as `ST77922Landscape._flush_cb`, from an LVGL
-  timer (LVGL has finished its own flushes by then). Leave LVGL just the static parts. Two
-  rules: keep the window 8 px column aligned (the INVALIDATE_AREA rounding doesn't apply to
-  direct writes), and write **native** RGB565, because the bus applies `rgb565_byte_swap` to
-  `tx_color()` data itself. Pre-swapped colors came out byte-reversed (0x101010 grey showed
-  as purple). That swap happens **in place in your buffer**, so never send the same buffer
-  twice without redrawing it: `rainbow_fade.py` filled one 40-row band and sent it 12 times,
-  and every other band on screen came out byte-swapped (2026-11-02).
-  `tx_color()` also sends **the whole buffer it is given**, whatever the window size. To send
-  fewer rows than the buffer holds, pass `memoryview(buf)[:rows * 640]`, as
-  `ST77922Landscape._flush_cb` and `galton_board.py` do. Measured on hardware (2026-11-16): a
-  1-row send cost 2.9ms when given the full 40-row buffer, and 0.7ms when given a 1-row slice.
-  The extra rows should also wrap around inside the window and overwrite it with stale data
-  from the end of the buffer (inferred from how RAMWR windows work, not seen on screen).
-- **Long synchronous panel writes starve I2S output, even with CPU to spare** (measured
-  2026-11-02 for `rainbow_fade.py`). Painting the full screen in one go (12 synchronous 40-row
-  `tx_color()` bands, ~39ms of busy-waiting) let a generated tone's TX callbacks fall from the
-  43/s it needs to 20/s, heard as static. That happened even at 10 repaints/s with ~40% of the
-  CPU idle, and with no stalls, so this isn't the dropped-callback problem described in the `fnk0104n-audio` skill. The
-  hardware was simply running out of audio. 1-4 bands per LVGL tick held a steady 43/s, so
-  spread big direct writes across ticks.
-
-## HTTPS on the board (`flight_tracker.py`)
-
-- **MicroPython's `requests` sends HTTP/1.0, and some servers refuse it.** adsb.lol answers
-  every HTTP/1.0 request with `426 Upgrade Required` (confirmed with curl's `--http1.0` too).
-  `flight_tracker.py` has its own small `http_get()` instead: a socket wrapped with
-  `ssl.wrap_socket(..., server_hostname=host)`, an HTTP/1.1 request with `Connection: close`,
-  and a body read by `content-length` (with chunked decoding as a fallback). Copy it for any
-  other API that rejects `requests`.
-- **One HTTPS request takes 2.5-11 s here**, mostly the TLS handshake and network waits. Doing
-  it in an LVGL timer freezes touch and drawing for that long. `flight_tracker.py` runs it on a
-  `_thread` instead (`_thread.stack_size(32 * 1024)` first, since TLS needs more than the
-  default stack). The thread does only network and JSON work, and hands a result tuple to the
-  LVGL timer, which does all the drawing, since LVGL isn't thread-safe. UI stalls fell to
-  ~0.4 s (~1 s when parsing a ~200 KB response).
-- **airplanes.live** (the same `/v2/point` API as adsb.lol) now refuses unregistered clients
-  and asks for an email to its operators. adsb.lol needs no key.
+MicroPython's `requests` sends HTTP/1.0, which some APIs refuse, and one TLS request blocks for
+seconds. The workarounds (`flight_tracker.py`'s own `http_get()`, running requests on a
+`_thread`) are in the `fnk0104n-https` skill: load it before writing code that calls a web API.
 
 ## Don't keep printing after `mpremote run` exits
 
@@ -215,61 +158,12 @@ If a new `lv.SOMETHING` attribute error comes up, don't guess — grep the WSL
 `lib/micropython/ports/esp32/build-ESP32_GENERIC_S3-SPIRAM_OCT/lv_mp.c` for the exact QSTR
 registration to find where it actually lives.
 
-## Text sizing: no larger fonts compiled in, scale labels instead
+## Text sizing and fonts
 
-This firmware's LVGL binding only has `font_montserrat_12/14/16` compiled in — confirmed by
-grepping the WSL `lvgl_micropython` clone's `lv_mp.c` (same file/technique as the binding
-quirks above) for `font_montserrat_[0-9]*`. Default label text is 14px. There is no larger
-compiled-in font (e.g. `font_montserrat_28`) to switch to, and adding one means enabling
-`LV_FONT_MONTSERRAT_28` in `lv_conf.h` and rebuilding firmware — not a loose-file change.
-
-**To make label text bigger without a firmware rebuild**, apply a render-time scale
-transform to the label instead of changing font:
-
-```python
-label.set_style_transform_pivot_x(lv.pct(50), 0)
-label.set_style_transform_pivot_y(lv.pct(50), 0)
-label.set_style_transform_scale(lv.SCALE_NONE * 2, 0)  # 2x; SCALE_NONE (256) = 1x
-label.center()
-```
-
-The two pivot lines are required, not cosmetic: LVGL's default transform pivot is the
-object's top-left corner (0, 0), so scaling without them grows the label away from wherever
-`.center()` placed it (drifting toward bottom-right) instead of growing in place. Setting the
-pivot to `lv.pct(50)` on both axes anchors the scale to the label's own center, confirmed
-against `lv_obj_pos.c`'s pivot/transform handling (LVGL 9.4).
-
-This upscales the already-rendered 14px glyphs rather than drawing from higher-resolution
-ones, so text reads a bit softer than a native larger font would — acceptable for this
-project's touch-target labels (used in `touch_led_colors.py`), but worth remembering if
-crisper large text is ever needed, which would require the firmware-rebuild route instead.
-
-**No monospace font is compiled in either** (only proportional `font_montserrat_12/14/16`;
-LVGL ships genuine monospace bitmap fonts — `LV_FONT_UNSCII_8`/`LV_FONT_UNSCII_16` — but both
-are disabled in `lv_conf.h`, so enabling one is a firmware rebuild, same class of change as a
-larger font). This matters for anything that periodically re-renders changing numeric text
-(a clock, a counter): Montserrat-14's glyph advance widths are **not** equal — read directly
-from `lv_font_montserrat_14.c`'s glyph table (its `adv_w` field is 8.4 fixed-point, so real
-pixel width = `adv_w / 16`) — e.g. `'1'` is 5px wide vs. 9px for `'0'`/`'4'`/`'6'`/`'8'`/`'9'`.
-A single auto-fit label re-centers its whole string on every `set_text()`, so digits visibly
-shift horizontally whenever a digit's value changes. Without a firmware rebuild, the fix is a
-**fixed-width character grid**: one `lv.label` per character position, laid out once in a
-fixed-pitch row (each character's own center pinned via `align(lv.ALIGN.CENTER, dx, dy)`,
-never repositioned again — only `set_text()` on each single-character label changes
-thereafter), still using the pivot+scale trick above per character instead of per whole
-string. `ntp_clock.py`'s `_make_char_row`/`_set_row_text` implement this; see there for the
-measured per-glyph cell widths. (`set_style_text_letter_space` was checked and ruled out first
-— confirmed in `lv_mp.c` that it only adds a constant gap on top of each glyph's own advance
-width, which can't produce true monospacing.)
-
-This combination — a `transform_scale`-enlarged label whose *text content* (not its
-transform) changes periodically — also surfaced a separate LVGL invalidation gotcha: a stale
-fragment of an earlier, differently-sized/positioned render can stay on screen indefinitely,
-since `set_text()` only invalidates the label's *current* box, never the union with wherever a
-prior render sat. `ntp_clock.py` works around this with an unconditional `screen.invalidate()`
-every tick rather than relying on any label's own dirty-rect tracking — see the "Landscape
-support" section above for the full story (it was originally mistaken for a display-driver
-bug).
+Only `font_montserrat_12/14/16` are compiled in; a larger or monospace font means a firmware
+rebuild. Enlarging labels with a centered `transform_scale`, the fixed-width character grid for
+changing digits, and the stale-fragment invalidation gotcha are in the `fnk0104n-lvgl-text`
+skill: load it before sizing text or displaying changing numbers.
 
 ## Hardware-state gotcha (not a code bug)
 
@@ -290,3 +184,7 @@ seconds' settle delay before any script that constructs `SPI.Bus`/`SPIBus`/a dis
 from scratch — otherwise expect confusing failures (e.g. `SPI.Bus()` construction raising a
 plain `TypeError` instead of anything display-related) from the previous run's still-held
 resources, not a real regression in the new code.
+
+The display panel's own GRAM is separate physical memory that persists across *any* ESP32
+reset, so leftover content from a previous script can easily be mistaken for a new test's own
+output unless the new script fills the entire screen itself.
