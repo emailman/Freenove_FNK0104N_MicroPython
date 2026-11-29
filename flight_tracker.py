@@ -3,8 +3,10 @@ Live flight tracker for the Freenove FNK0104N's onboard 3.5" display (ST77922, s
 landscape) and integrated touch.
 
 Shows the aircraft within an adjustable radius of an airport as a radar-style map: the airport
-in the center, range rings, and one dot per aircraft, colored by altitude, with two small
-dots ahead of it showing its track and its callsign beside it. Tap a dot for details.
+in the center, range rings, and one dot per aircraft, colored by altitude, with a trail of up
+to TRAIL_LEN shrinking dots behind it at its positions from earlier updates, and its callsign
+beside it. The updates come at a steady interval, so the trail's spacing also shows the
+aircraft's speed: wide gaps for a fast jet, tight dots for a slow plane. Tap a dot for details.
 The side panel has the airport (tap it to type another code), the radius (- / + step through
 5..250 nm) and the status of the last update. The airport and radius are saved to
 /flight_tracker.json.
@@ -59,6 +61,10 @@ RADII = (5, 10, 25, 50, 100, 250)   # nm
 POLL_S = 10
 MIN_GAP_MS = 1500                   # stay well under the API's rate limit
 MAX_AC = 60                         # the closest MAX_AC aircraft are drawn
+TRAIL_SIZES = (5, 4, 3, 2)          # trail dot diameters, newest past position first
+TRAIL_LEN = len(TRAIL_SIZES)
+CLIMB_FPM = 200                     # vertical rate (ft/min) that counts as climbing/descending
+FL_ALT_FT = 18000                   # US transition altitude: at/above this, show a flight level
 
 # Per-update log lines. Off by default: once `mpremote run` exits, nothing reads the USB serial
 # port, and a print() that fills its buffer blocks forever. That's the likely cause of a full
@@ -123,6 +129,7 @@ import network
 import socket
 import ssl
 import local_time
+from airlines import airline_name
 
 # ---- settings + airport lookup --------------------------------------------------------------
 
@@ -313,24 +320,28 @@ for frac in (1, 2):
     ring.set_pos(MAP_C - r, MAP_C - r)
     ring.remove_flag(lv.obj.FLAG.CLICKABLE)
 # Inner ring (radius/2) first, then outer (radius); each label just inside the bottom of its
-# ring, clear of the N marker at the top.
-ring_labels = [_label(map_obj, "", MAP_C + 3, MAP_C + MAP_R * f // 2 - 16, C_RING) for f in (1, 2)]
+# ring, shifted right of center so the outer one clears the S marker.
+ring_labels = [_label(map_obj, "", MAP_C + 10, MAP_C + MAP_R * f // 2 - 16, C_RING) for f in (1, 2)]
 _box(map_obj, MAP_C - 5, MAP_C, 11, 1, 0xFFFFFF)
 _box(map_obj, MAP_C, MAP_C - 5, 1, 11, 0xFFFFFF)
+# Compass markers, sitting on the outer ring at the map's edges.
 _label(map_obj, "N", MAP_C - 4, 0, C_RING, FONT_16)
+_label(map_obj, "S", MAP_C - 4, MAP_SIZE - 18, C_RING, FONT_16)
+_label(map_obj, "E", MAP_SIZE - 15, MAP_C - 9, C_RING, FONT_16)
+_label(map_obj, "W", 0, MAP_C - 9, C_RING, FONT_16)
 
-# Aircraft pool: dot, two heading ticks, callsign label.
+# Aircraft pool: dot, trail dots, callsign label. The trail is created first so the dot draws
+# on top of it.
 _pool = []
 for _i in range(MAX_AC):
+    trail = [_box(map_obj, 0, 0, s, s, C_LOW, lv.RADIUS_CIRCLE) for s in TRAIL_SIZES]
     dot = _box(map_obj, 0, 0, 7, 7, C_LOW, lv.RADIUS_CIRCLE)
     dot.add_flag(lv.obj.FLAG.CLICKABLE)
     dot.set_ext_click_area(10)
-    t1 = _box(map_obj, 0, 0, 3, 3, C_LOW)
-    t2 = _box(map_obj, 0, 0, 2, 2, C_LOW)
     lb = _label(map_obj, "", 0, 0)
-    for o in (dot, t1, t2, lb):
+    for o in trail + [dot, lb]:
         o.add_flag(lv.obj.FLAG.HIDDEN)
-    _pool.append((dot, t1, t2, lb))
+    _pool.append((dot, trail, lb))
 
 # Side panel.
 panel = _box(screen, PANEL_X, 0, PANEL_W, DISPLAY_HEIGHT, C_PANEL)
@@ -386,6 +397,7 @@ _last_fetch = time.ticks_add(time.ticks_ms(), -MIN_GAP_MS)
 _last_ok = None               # ticks of the last successful update
 _error = None
 _aircraft = []                # list of (hex, dst, dir, record) drawn on the map
+_trails = {}                  # hex -> [(dst, dir), ...], current position first, then older
 _selected = None              # hex of the selected aircraft
 _routes = {}                  # callsign -> "DEN > ONT", "no route", or None while looking up
 _route_want = None            # callsign waiting for a route lookup
@@ -441,7 +453,22 @@ def _show_details():
     for hx, dst, brg, ac in _aircraft:
         if hx == _selected:
             alt = ac.get("alt_baro")
-            alt_s = "ground" if alt == "ground" else ("%d ft" % alt if alt is not None else "?")
+            if alt == "ground":
+                alt_s = "ground"
+            elif alt is None:
+                alt_s = "?"
+            elif alt >= FL_ALT_FT:
+                # alt_baro is pressure altitude (29.92 inHg), which is what a flight level is.
+                alt_s = "FL%03d" % ((alt + 50) // 100)
+            else:
+                alt_s = "%d ft" % alt
+            # Vertical rate in ft/min; small rates are just noise in level flight.
+            rate = ac.get("baro_rate", ac.get("geom_rate"))
+            if alt != "ground" and rate is not None:
+                if rate >= CLIMB_FPM:
+                    alt_s += " " + lv.SYMBOL.UP
+                elif rate <= -CLIMB_FPM:
+                    alt_s += " " + lv.SYMBOL.DOWN
             trk = ac.get("track", ac.get("true_heading"))
             cs = _flight(ac)
             route = _routes.get(cs, "") if cs else "no callsign"
@@ -449,7 +476,7 @@ def _show_details():
                 "%s  %s\n%s\n%s\n%s  %s kt\ntrk %s  %.1f nm" % (
                     _callsign(ac), ac.get("t", ""),
                     route if route is not None else "route...",
-                    ac.get("r", hx),
+                    airline_name(cs) or ac.get("r", hx),  # no airline: the tail number
                     alt_s,
                     "%d" % ac["gs"] if "gs" in ac else "?",
                     "%d" % trk if trk is not None else "?",
@@ -468,34 +495,52 @@ def _callsign(ac):
     return (ac.get("flight") or "").strip() or ac.get("r") or ac.get("hex", "?")
 
 
+def _map_xy(dst, brg, scale):
+    b = math.radians(brg)
+    return (int(MAP_C + dst * scale * math.sin(b) + 0.5),
+            int(MAP_C - dst * scale * math.cos(b) + 0.5))
+
+
+def _update_trails():
+    """Called once per new fetch result: adds each shown aircraft's position to its history,
+    and forgets aircraft that are no longer shown."""
+    global _trails
+    trails = {}
+    for hx, dst, brg, _ac in _aircraft:
+        pts = _trails.get(hx) or []
+        if not pts or pts[0] != (dst, brg):  # skip repeats when the position wasn't updated
+            pts.insert(0, (dst, brg))
+            del pts[TRAIL_LEN + 1:]
+        trails[hx] = pts
+    _trails = trails
+
+
 def _draw_aircraft():
     scale = MAP_R / _radius
     map_obj.invalidate()  # one big dirty area; the per-object ones below merge into it
-    for i, (dot, t1, t2, lb) in enumerate(_pool):
+    for i, (dot, trail, lb) in enumerate(_pool):
         if i >= len(_aircraft):
-            for o in (dot, t1, t2, lb):
+            for o in trail:
                 o.add_flag(lv.obj.FLAG.HIDDEN)
+            dot.add_flag(lv.obj.FLAG.HIDDEN)
+            lb.add_flag(lv.obj.FLAG.HIDDEN)
             continue
         hx, dst, brg, ac = _aircraft[i]
-        b = math.radians(brg)
-        x = int(MAP_C + dst * scale * math.sin(b) + 0.5)
-        y = int(MAP_C - dst * scale * math.cos(b) + 0.5)
+        x, y = _map_xy(dst, brg, scale)
         color = lv.color_hex(_alt_color(ac.get("alt_baro")))
         dot.set_pos(x - 3, y - 3)
         dot.set_style_bg_color(color, 0)
         dot.remove_flag(lv.obj.FLAG.HIDDEN)
-        trk = ac.get("track", ac.get("true_heading"))
-        if trk is None:
-            t1.add_flag(lv.obj.FLAG.HIDDEN)
-            t2.add_flag(lv.obj.FLAG.HIDDEN)
-        else:
-            sx, sy = math.sin(math.radians(trk)), -math.cos(math.radians(trk))
-            t1.set_pos(int(x + 7 * sx + 0.5) - 1, int(y + 7 * sy + 0.5) - 1)
-            t2.set_pos(int(x + 11 * sx + 0.5) - 1, int(y + 11 * sy + 0.5) - 1)
-            t1.set_style_bg_color(color, 0)
-            t2.set_style_bg_color(color, 0)
-            t1.remove_flag(lv.obj.FLAG.HIDDEN)
-            t2.remove_flag(lv.obj.FLAG.HIDDEN)
+        past = (_trails.get(hx) or [])[1:]  # [0] is the current position
+        for k, t in enumerate(trail):
+            if k < len(past):
+                tx, ty = _map_xy(past[k][0], past[k][1], scale)
+                r = TRAIL_SIZES[k] // 2
+                t.set_pos(tx - r, ty - r)
+                t.set_style_bg_color(color, 0)
+                t.remove_flag(lv.obj.FLAG.HIDDEN)
+            else:
+                t.add_flag(lv.obj.FLAG.HIDDEN)
         lb.set_text(_callsign(ac))
         lb.set_pos(x + 6, y - 2)
         lb.set_style_text_color(lv.color_hex(C_SELECT if hx == _selected else C_TEXT), 0)
@@ -563,6 +608,7 @@ def _apply_result():
     _aircraft = acs[:MAX_AC]
     _last_ok = t0
     _error = None
+    _update_trails()
     _draw_aircraft()
     _log("%d aircraft (%d shown), fetch %dms, parse %dms, draw %dms, free %d"
           % (len(acs), len(_aircraft), fetch_ms, parse_ms,
@@ -674,6 +720,7 @@ def _open_keyboard(_e):
             return
         _airport = found
         _selected = None
+        _trails.clear()  # positions are relative to the airport, so old ones are meaningless
         _log("Airport:", _airport)
         _save_settings()
         _show_airport()
