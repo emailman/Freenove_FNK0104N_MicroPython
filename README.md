@@ -224,6 +224,11 @@ shows a random sequence, starting with one square and adding one each round, and
 it back in order until you make a mistake. It uses the same tone files and timer-driven
 state machine as Echo; the best score is saved in the `edu.ericm.simon` preferences.
 
+`edu.ericm.fibspiral` (Fib Spiral) draws 1 to 10 Fibonacci squares, set with a slider, and
+the spiral of quarter circles through them, scaled to fill the screen. The squares are plain
+`lv.obj` boxes and the arcs are `lv.arc` widgets showing only their background arc, so the
+screen is only redrawn when the slider moves.
+
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
