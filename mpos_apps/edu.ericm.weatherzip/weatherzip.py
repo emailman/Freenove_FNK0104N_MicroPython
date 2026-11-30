@@ -1,7 +1,7 @@
 """Weather Zip: sets the US zip code whose outside temperature the top bar shows.
 
 On Save, the zip is looked up once on zippopotam.us, and the zip, latitude,
-longitude and place name are saved in the com.eric.weatherzip preferences.
+longitude and place name are saved in the edu.ericm.weatherzip preferences.
 The top bar (lib/fnk0104n_topbar.py) reads lat/lon from there and fetches the
 temperature from open-meteo.com; refresh_weather() makes it fetch right away.
 """
@@ -10,7 +10,7 @@ import ujson
 import lvgl as lv
 from mpos import Activity, DownloadManager, SharedPreferences, TaskManager
 
-PREFS = "com.eric.weatherzip"
+PREFS = "edu.ericm.weatherzip"
 LOOKUP_URL = "https://api.zippopotam.us/us/"
 
 

@@ -203,21 +203,32 @@ a zip code in Weather Zip. Until then the top bar shows `--°F`.
 `mpos_apps/` holds apps for the MicroPythonOS image (`firmware/mpos_fnk0104n_*.bin`, runs on
 COM12). Each app is a folder named after its `fullname` with a `MANIFEST.JSON` (name,
 entrypoint, Activity class name, launcher intent filter), the entrypoint `.py` (an
-`mpos.Activity` subclass), and `icon_64x64.png`. `com.eric.template` is a minimal starting
+`mpos.Activity` subclass), and `icon_64x64.png`. `edu.ericm.template` is a minimal starting
 point: a button, a tap counter, and a timer that only runs while the app is in the foreground
 (created in `onResume`, deleted in `onPause`).
 
-`com.eric.weatherzip` (Weather Zip) sets the US zip code for the top bar's outside
+`edu.ericm.weatherzip` (Weather Zip) sets the US zip code for the top bar's outside
 temperature. It looks the zip up on zippopotam.us and saves the zip, latitude, longitude and
-place name in the `com.eric.weatherzip` preferences. The top bar module
+place name in the `edu.ericm.weatherzip` preferences. The top bar module
 (`fnk0104n_topbar.py`, part of the MicroPythonOS firmware build) reads them and fetches the
 temperature from open-meteo.com every 15 minutes. Neither service needs an API key.
+
+`edu.ericm.echo` (Echo) is a melody memory game: five xylophone bars play a tune that grows
+by one note each round, and you tap it back. A wrong bar, or 5 s without a tap, ends the
+game; the best round is saved in the `edu.ericm.echo` preferences. The pentatonic tones are
+WAV files in the app folder (44.1 kHz, 16-bit mono), played with `AudioManager.player()`.
+The speaker output stays warm between plays, so a tone starts about 55 ms after `start()`.
+
+`edu.ericm.simon` (Copycat) is a sequence game with four colored squares: the computer
+shows a random sequence, starting with one square and adding one each round, and you tap
+it back in order until you make a mistake. It uses the same tone files and timer-driven
+state machine as Echo; the best score is saved in the `edu.ericm.simon` preferences.
 
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
 mpremote connect COM12 fs mkdir :/apps          # only once; errors if it exists
-mpremote connect COM12 fs cp -r mpos_apps/com.eric.template :/apps/
+mpremote connect COM12 fs cp -r mpos_apps/edu.ericm.template :/apps/
 mpremote connect COM12 reset
 ```
 
