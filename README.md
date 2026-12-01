@@ -180,7 +180,7 @@ Any of these Windows tools will work:
 
    ```
    pip install esptool
-   esptool --chip esp32s3 --port COM11 --baud 460800 --before no-reset --after watchdog-reset write-flash --erase-all 0x0 firmware\mpos_fnk0104n_2026-11-09e_weather.bin
+   esptool --chip esp32s3 --port COM11 --baud 460800 --before no-reset --after watchdog-reset write-flash --erase-all 0x0 firmware\mpos_fnk0104n_2026-11-30b_skiplog.bin
    ```
 
    Leave out `--erase-all` to keep the filesystem. Use `--after watchdog-reset`: after a
@@ -246,6 +246,17 @@ frozen copies.
   ship one, and this project's build doesn't bundle one). `mp3_to_wav.py` decodes MP3s to WAV
   on the PC instead; real on-device MP3 decoding would need a native C decoder (e.g.
   libhelix-mp3) added to the firmware build.
+- **WAV playback on MicroPythonOS skips during background HTTPS requests.** MPOS's audio path
+  itself is clean: `demo2.wav` (121 s, 44.1 kHz stereo, from the SD card) played back at real
+  time when no network request ran during it. But each TLS request blocks every Python thread,
+  including the audio thread, for about 1.4 s, and the 32 KiB I2S buffer only holds about
+  0.19 s of audio, so the sound drops out. Those requests come from the top bar's weather fetch
+  (about 66 s after boot, then every 15 minutes) and MPOS's own OSUpdate and AppStore checks
+  (about 100 s and 130 s after boot, then once a day). Measured on 2026-12-01: playing during
+  the first few minutes after boot lost 6.7 s of audio; one forced weather fetch lost 2.2 s.
+  To avoid it, start long playback a few minutes after boot. Don't raise the I2S `ibuf` to
+  cover the gap: it comes out of the small internal DMA memory pool, and a 128 KiB buffer froze
+  the board.
 - **Hardware (MADCTL) rotation is not implemented**, and LVGL's own software-rotation path is
   compiled out of this firmware build (`LV_DRAW_TRANSFORM_USE_MATRIX=0`) -- see
   `st77922.py`'s `ST77922Landscape` class docstring for how both were ruled out by reading the
