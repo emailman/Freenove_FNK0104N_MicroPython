@@ -1,4 +1,4 @@
-"""Weather Zip: sets the US zip code whose outside temperature the top bar shows.
+"""Weather Zip Code: sets the US zip code whose outside temperature the top bar shows.
 
 On Save, the zip is looked up once on zippopotam.us, and the zip, latitude,
 longitude and place name are saved in the edu.ericm.weatherzip preferences.

@@ -196,7 +196,7 @@ Any of these Windows tools will work:
    then pick the local `.bin`. It runs esptool underneath, with fewer options.
 
 After a full erase: connect WiFi again in Settings, reinstall the apps (see below), and enter
-a zip code in Weather Zip. Until then the top bar shows `--°F`.
+a zip code in Weather Zip Code. Until then the top bar shows `--°F`.
 
 ## MicroPythonOS apps
 
@@ -207,7 +207,7 @@ entrypoint, Activity class name, launcher intent filter), the entrypoint `.py` (
 point: a button, a tap counter, and a timer that only runs while the app is in the foreground
 (created in `onResume`, deleted in `onPause`).
 
-`edu.ericm.weatherzip` (Weather Zip) sets the US zip code for the top bar's outside
+`edu.ericm.weatherzip` (Weather Zip Code) sets the US zip code for the top bar's outside
 temperature. It looks the zip up on zippopotam.us and saves the zip, latitude, longitude and
 place name in the `edu.ericm.weatherzip` preferences. The top bar module
 (`fnk0104n_topbar.py`, part of the MicroPythonOS firmware build) reads them and fetches the
