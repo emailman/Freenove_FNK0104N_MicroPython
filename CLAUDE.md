@@ -160,8 +160,9 @@ registration to find where it actually lives.
 
 ## Text sizing and fonts
 
-Only `font_montserrat_12/14/16` are compiled in; a larger or monospace font means a firmware
-rebuild. Enlarging labels with a centered `transform_scale`, the fixed-width character grid for
+The old `lvgl_micropython` build has only `font_montserrat_12/14/16`; a larger or monospace font
+there means a firmware rebuild. The MicroPythonOS image has Montserrat 8–28 and the monospace
+`font_unscii_8/16`. Enlarging labels with a centered `transform_scale`, the fixed-width character grid for
 changing digits, and the stale-fragment invalidation gotcha are in the `fnk0104n-lvgl-text`
 skill: load it before sizing text or displaying changing numbers.
 

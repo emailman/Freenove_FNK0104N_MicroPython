@@ -1,11 +1,33 @@
 ---
 name: fnk0104n-lvgl-text
-description: FNK0104N text sizing in LVGL - only Montserrat 12/14/16 compiled in, enlarging labels with a centered transform_scale, a fixed-width digit grid for changing numbers, and the stale-fragment invalidation gotcha. Load before sizing text or displaying changing numeric text.
+description: FNK0104N text sizing in LVGL - which fonts each firmware has (MicroPythonOS - Montserrat 8-28 + Unscii 8/16; old lvgl_micropython - only Montserrat 12/14/16), enlarging labels with a centered transform_scale, a fixed-width digit grid for changing numbers, and the stale-fragment invalidation gotcha. Load before sizing text or displaying changing numeric text.
 ---
+
+# Fonts depend on the firmware
+
+| Firmware | Fonts compiled in |
+|---|---|
+| MicroPythonOS (MPOS) image (what the board runs now; `mpos_apps/` apps) | `font_montserrat_8/10/12/14/16/18/20/24/28`, `font_unscii_8/16` |
+| Old `lvgl_micropython` build (the standalone scripts such as `ntp_clock.py`) | `font_montserrat_12/14/16` only |
+
+The MPOS list was read on the board on 2026-12-02 with
+`[n for n in dir(lv) if n.startswith('font_')]`. Run that again after a firmware change
+instead of assuming.
+
+**On MPOS, use a native font, not scaling.** Pick the size with
+`label.set_style_text_font(lv.font_montserrat_28, 0)`. This avoids both the soft look of
+upscaled glyphs and the stale-fragment gotcha described below (`edu.ericm.weather` uses font 28
+for its temperature for this reason). For changing numbers (clocks, counters), the monospace
+`font_unscii_8/16` keeps digits from shifting, without the per-character grid below. Unscii is a
+blocky pixel font, covers ASCII only, and has no `lv.SYMBOL.*` icons. Montserrat has ASCII, `°`
+and the `lv.SYMBOL.*` icons, but no accented letters.
+
+Everything below applies to the **old lvgl_micropython firmware**, or to text larger than 28 px
+on MPOS.
 
 # Text sizing: no larger fonts compiled in, scale labels instead
 
-This firmware's LVGL binding only has `font_montserrat_12/14/16` compiled in — confirmed by
+The old lvgl_micropython firmware's LVGL binding only has `font_montserrat_12/14/16` compiled in — confirmed by
 grepping the WSL `lvgl_micropython` clone's `lv_mp.c` (same file/technique as CLAUDE.md's
 binding quirks section) for `font_montserrat_[0-9]*`. Default label text is 14px. There is no larger
 compiled-in font (e.g. `font_montserrat_28`) to switch to, and adding one means enabling
