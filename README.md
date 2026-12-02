@@ -237,6 +237,18 @@ the spiral of quarter circles through them, scaled to fill the screen. The squar
 `lv.obj` boxes and the arcs are `lv.arc` widgets showing only their background arc, so the
 screen is only redrawn when the slider moves.
 
+`edu.ericm.imu1` (Tilt Maze) rolls a ball through a maze as you tilt the board. It needs a
+GY-521 (MPU-6050, 0x68) taped flat to the board on the P4 "I2C" header; the board has no IMU
+of its own. The app carries its own copy of `mpu6050.py` and uses the I2C bus the board file
+already opened (`sys.modules['mpos.board.freenove_fnk0104n'].i2c_bus`), since touch and the
+codec share host 0. Each game is a new random 14 x 8 maze (recursive backtracker). At the
+start of a game, the position you're holding the board in is zeroed as level ("Hold
+level..."). The clock starts when the ball moves, and the best time is saved in the
+`edu.ericm.imu1` preferences. If the ball rolls the wrong way after the module is remounted,
+change `AXIS_X`/`AXIS_Y` in `imu1.py`. Physics runs on one 30 ms `lv.timer`, with substeps of
+at most 3 px and circle-against-rectangle wall collisions. Only the ball moves, so plain LVGL
+objects are fast enough.
+
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
