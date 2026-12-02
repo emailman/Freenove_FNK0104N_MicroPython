@@ -213,6 +213,14 @@ place name in the `edu.ericm.weatherzip` preferences. The top bar module
 (`fnk0104n_topbar.py`, part of the MicroPythonOS firmware build) reads them and fetches the
 temperature from open-meteo.com every 15 minutes. Neither service needs an API key.
 
+`edu.ericm.weather` (Weather) shows the current conditions (temperature, description,
+feels like, humidity, wind, today's high/low) and a 5-day forecast (today plus the next four
+days: icon, high/low, chance of rain) for the location saved by Weather Zip Code. It is one
+open-meteo.com request, made when the app opens, every 15 minutes while it stays open, and
+when Refresh is tapped. The weather icons are drawn from plain `lv.obj` circles and bars, and
+the large temperature uses the MPOS image's native `font_montserrat_28` rather than a
+`transform_scale`, which can leave stale fragments when the text changes.
+
 `edu.ericm.echo` (Echo) is a melody memory game: five xylophone bars play a tune that grows
 by one note each round, and you tap it back. A wrong bar, or 5 s without a tap, ends the
 game; the best round is saved in the `edu.ericm.echo` preferences. The pentatonic tones are
