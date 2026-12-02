@@ -163,6 +163,11 @@ frozen framework modules, etc).
 
 `firmware/mpos_fnk0104n_*.bin` is a single merged image. It goes into the ESP32-S3's internal
 flash at offset `0x0` over USB, not onto an SD card. Use the newest file in `firmware/`.
+The newest, `mpos_fnk0104n_2026-12-02_0.23.0.bin`, is MicroPythonOS 0.23.0 with this board's
+port. It is a firmware-only image (built with `MPOS_PRELOAD_FS=0`): 0.23.0's full images also
+write a preloaded filesystem into the vfs partition, which would replace the installed apps and
+settings. Expect WiFi to stay off on the first boot after flashing over an older MPOS image
+(the NVS area grew, so it gets rebuilt); press RESET once and it connects as usual.
 
 **Download mode.** The MPOS image uses TinyUSB on the native USB port, so auto-reset doesn't
 work. Hold **BOOT**, tap **RESET**, then let go of BOOT. In download mode the board shows up on
@@ -180,7 +185,7 @@ Any of these Windows tools will work:
 
    ```
    pip install esptool
-   esptool --chip esp32s3 --port COM11 --baud 460800 --before no-reset --after watchdog-reset write-flash --erase-all 0x0 firmware\mpos_fnk0104n_2026-11-30b_skiplog.bin
+   esptool --chip esp32s3 --port COM11 --baud 460800 --before no-reset --after watchdog-reset write-flash --erase-all 0x0 firmware\mpos_fnk0104n_2026-12-02_0.23.0.bin
    ```
 
    Leave out `--erase-all` to keep the filesystem. Use `--after watchdog-reset`: after a
