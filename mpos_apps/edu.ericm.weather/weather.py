@@ -29,6 +29,7 @@ URL = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
 REFRESH_S = 15 * 60
 REUSE_MS = 10 * 60 * 1000
 RETRY_S = 2 * 60
+FETCH_TIMEOUT_S = 30
 DAYS = 5
 
 TOP = 32             # below the top bar
@@ -264,7 +265,11 @@ class Weather(Activity):
         import ujson
         self._set_status("Updating...")
         try:
-            data = await DownloadManager.download_url(URL % loc)
+            # MPOS's aiohttp has no timeout on the request write (where the TLS
+            # handshake happens), so a stalled fetch could otherwise hang for
+            # minutes until TCP gives up (seen 2026-12-02).
+            data = await TaskManager.wait_for(DownloadManager.download_url(URL % loc),
+                                              FETCH_TIMEOUT_S)
             reply = ujson.loads(data)
             current, daily = reply["current"], reply["daily"]
         except Exception as e:
