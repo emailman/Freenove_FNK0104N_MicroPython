@@ -33,6 +33,11 @@ a separate clone of that project — not part of this repo. Two things follow fr
   internal (non-PSRAM) DMA-capable memory pool, which fails with `ESP_ERR_NO_MEM`. Keep this
   ordering (loose-file imports after display init) when adding new hardware-facing code.
 
+This project also adds its own C module to that build: `mp3` (Helix MP3 decoder, used by
+`mp3player.py`). Its source is in `firmware_mods/`, not in the WSL clone's git history, so
+re-apply it (steps in `firmware_mods/README.md`) after re-cloning or resetting the clone.
+MP3 playback details are in the `fnk0104n-audio` skill.
+
 ## Display driver architecture (`st77922.py`)
 
 Structurally a copy of `lvgl_micropython`'s own `st77916.py` driver (same chip family, same

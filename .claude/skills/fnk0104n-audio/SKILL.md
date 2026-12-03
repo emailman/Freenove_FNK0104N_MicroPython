@@ -1,6 +1,6 @@
 ---
 name: fnk0104n-audio
-description: FNK0104N audio gotchas, measured on hardware - ES8311 codec, I2S playback/recording, mic, speaker amp, machine.SDCard, WiFi with the mic. Load before writing or debugging any code that uses audio or the SD card.
+description: FNK0104N audio gotchas, measured on hardware - ES8311 codec, I2S playback/recording, on-device MP3 decoding (mp3 module, mp3player.py), mic, speaker amp, machine.SDCard, WiFi with the mic. Load before writing or debugging any code that uses audio or the SD card.
 ---
 
 # FNK0104N audio and SD card
@@ -68,7 +68,8 @@ One caveat worth remembering if a different sample rate is ever needed: Espressi
 ratio for every rate — BCLK-as-source mode only has a matching table row where `rate × 32`
 happens to be one of those tabulated values (44100Hz's is, luckily). A real multi-rate player
 would need to either look up/recompute the right row per file, or resample everything to
-44100Hz ahead of time (already the plan, via `mp3_to_wav.py`) to sidestep the issue.
+44100Hz ahead of time (via `mp3_to_wav.py`) to sidestep the issue. `mp3player.py` refuses
+non-44100Hz MP3s for this reason.
 
 Switching to BCLK-as-source made things *worse* at first (total silence, not even the old
 PWM version's brief burst) — because BCLK-as-source means the codec has to lock onto BCLK,
@@ -156,3 +157,31 @@ least one of them (this one) was wrong.
   `os.stat()` afterwards, reports "Save failed" if the size is wrong, and the picker offers the
   RAM copy as "(unsaved) last recording".
 
+
+## On-device MP3 decoding (`mp3` module, `mp3player.py`)
+
+Added 2026-12-02. `firmware/lvgl_micropy_mp3_2026-12-02.bin` has an `mp3` C module: a small
+wrapper (`firmware_mods/mp3/modmp3.c`) around the Helix fixed-point decoder
+(chmorgan/libhelix-mp3 `f4430799`, not committed; RPSL license). MicroPythonOS and the older
+image don't have it. `mp3player.py` is a WavPlayer-compatible player on top of it.
+
+- **The decoder's state is on the MicroPython heap (PSRAM).** `mp3_buffers.c` compiles Helix's
+  `buffers.c` with `malloc`/`free` mapped to `m_malloc`/`m_free`. Plain `malloc()` would take
+  ~30 KB of the internal RAM the display's DMA setup needs. The GC frees it with the object.
+- **Measured decode cost** (from SD, 240 MHz): 320 kbps stereo (`demo2.mp3`) averages 16.3 ms
+  per 26.1 ms frame (worst 22.3); 256 kbps mono 9.4 ms. So ~63% of one core at worst.
+- **Decode two frames per I2S callback, not one.** While the main program is in
+  `time.sleep()`, `mp_sched_schedule` callbacks only run on the next 10 ms FreeRTOS tick. With
+  one frame per callback, callbacks came exactly 30 ms apart for 26.1 ms of audio, so playback
+  ran at 88% speed (it fell 3 s behind in 30 s, with no errors to show for it). Two frames per
+  callback: ~33 ms of work per 52 ms of audio, and `demo2.mp3` (121.2 s) played in 120.8 s,
+  sounding clean. To check a player keeps up, compare frames decoded against wall time.
+- **`MP3Decode` quirks the wrapper handles:** `ERR_MP3_INDATA_UNDERFLOW` means "read more"
+  (returned as consumed 0); `ERR_MP3_MAINDATA_UNDERFLOW` is normal for the first frames
+  (consumed, no samples); other errors raise `OSError`, and the player skips a byte and calls
+  `find_sync()`. One such error at the end of `demo2.mp3` is probably its trailing tag, not
+  checked.
+- **ID3v2 tags are skipped by parsing their header**, not by searching for a sync word (album
+  art can contain false syncs). `demo2.mp3` has a 378 KB tag.
+- **Flashing that image erases the board's filesystem** (`--erase-all`), so copy the loose
+  `.py` files back afterwards.

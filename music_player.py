@@ -1,17 +1,14 @@
 """
-Plays a WAV file from the FNK0104N's microSD card over its onboard ES8311 codec + speaker.
-Starting point for a future full SD-card music player (see README) -- for now it just plays
-demo1.wav on import/run.
+Plays a WAV or MP3 file from the FNK0104N's microSD card over its onboard ES8311 codec +
+speaker. Starting point for a future full SD-card music player (see README) -- for now it just
+plays DEFAULT_WAV on import/run; call play("demo2.mp3") for an MP3.
 
-Why WAV and not the original demo1.mp3: this project's firmware has no MP3 decoder.
-MicroPython/ESP32 doesn't ship one, and this repo's custom lvgl_micropython build doesn't
-bundle one either (checked: no MP3-related source anywhere in that build, and nothing freezes
-one into the manifest). Real-time MP3 decoding on-device would need a native C decoder (e.g.
-libhelix-mp3) compiled into firmware -- a genuine firmware rebuild, not a loose .py file like
-everything else in this project. So demo1.mp3 is decoded to demo1.wav ahead of time on the PC
-(see mp3_to_wav.py) and only the WAV is played on-device. Copy demo1.wav onto the SD card's
-root (e.g. via a card reader -- much faster than pushing ~4.7MB over WebREPL/serial) before
-running this.
+MP3s are decoded on the board by mp3player.py, using the `mp3` C module (Helix decoder) that
+firmware/lvgl_micropy_mp3_2026-12-02.bin adds (source in firmware_mods/). Confirmed on hardware
+2026-12-02: demo2.mp3 (320 kbps stereo) played through in real time and sounded clean. Older
+firmware has no MP3 decoder; there, convert MP3s with mp3_to_wav.py on the PC. Only 44.1 kHz
+files play either way (see es8311.py). Copy the files onto the SD card's root with a card
+reader -- much faster than pushing megabytes over WebREPL/serial.
 
 Wiring -- pins are FNK0104N-specific values from docs.freenove.com's SD Card and Music
 chapters (docs.freenove.com/projects/fnk0104/en/latest/fnk0104/codes/MAIN/6_SD_Card.html and
@@ -47,8 +44,9 @@ process, that touch bus should be reused (host 0 can't be opened twice) rather t
 again here; see hello_world_display.py's touch_i2c_bus for the existing instance to share.
 
 Unlike the display/touch scripts, this one only uses plain machine.I2C/I2S/SDCard/Pin -- no
-lvgl/lcd_bus, no frozen modules from this project's custom firmware -- so it should run on
-stock MicroPython too, not just this project's custom lvgl_micropython build.
+lvgl/lcd_bus, no frozen modules from this project's custom firmware -- so WAV playback should
+run on stock MicroPython too (but note the non-standard machine.SDCard call below). MP3
+playback needs the custom firmware's `mp3` module.
 
 Per the project's general hardware-state gotcha (see CLAUDE.md): hard-reset the board before
 re-running this if a previous attempt raised partway through -- SDCard/I2S are native ESP-IDF
@@ -124,15 +122,22 @@ def _mount_sd():
 def play(path=DEFAULT_WAV, volume=DEFAULT_VOLUME, loop=False):
     """Mounts the SD card (if not already), starts I2S, then powers up the codec.
 
-    Non-blocking -- playback continues via I2S IRQ after this returns. Returns the
-    (WavPlayer, ES8311) pair so the caller can pause()/stop()/set_volume() etc.
+    Plays .wav or .mp3. Non-blocking -- playback continues via I2S IRQ after this returns.
+    Returns the (player, ES8311) pair so the caller can pause()/stop()/set_volume() etc.
     """
     _mount_sd()
 
     amp_enable = machine.Pin(AMP_ENABLE_PIN, machine.Pin.OUT)
     amp_enable.value(0)  # active-LOW -- confirmed via _tone_test.py, see module docstring
 
-    player = WavPlayer(
+    # .mp3 files are decoded on the board (mp3player.py; needs firmware with the mp3
+    # module, see firmware_mods/README.md). The import is deferred so WAV playback still
+    # works on firmware without it.
+    if path.lower().endswith(".mp3"):
+        from mp3player import Mp3Player as Player
+    else:
+        Player = WavPlayer
+    player = Player(
         id=I2S_ID,
         sck_pin=I2S_BCK,
         ws_pin=I2S_WS,

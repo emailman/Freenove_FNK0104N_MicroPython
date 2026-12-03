@@ -66,7 +66,8 @@ on stock MicroPython too.
 | `touch_keyboard_demo_landscape.py` | Landscape version of `touch_keyboard_demo.py`, pairing `st77922.ST77922Landscape` with `st77922_touch.ST77922LTouch` (remaps raw physical touch coordinates into the landscape logical canvas). Known cosmetic issue: some keyboard control buttons (Enter, mode-switch, sometimes Backspace) briefly flash solid green -- see its docstring. |
 | `ntp_clock.py` | WiFi + NTP-synced clock, rendered in landscape via `st77922.ST77922Landscape`. Shows Mountain Time (auto MST/MDT). Needs a real `wifi_secrets.py` (see below). |
 | `wifi_secrets.py.example` | Template for `wifi_secrets.py` (gitignored) -- copy and fill in real WiFi `SSID`/`PASSWORD` before running `ntp_clock.py` or `voice_recorder.py` (the recorder still works without it, but names files `recNNN.wav`). |
-| `music_player.py` | Plays a WAV file from the SD card over the onboard ES8311 codec/speaker; currently plays `demo1.wav` on run. Confirmed working end-to-end on hardware. Starting point for a future full SD-card music player. |
+| `music_player.py` | Plays a WAV or MP3 file from the SD card over the onboard ES8311 codec/speaker; currently plays `demo2.wav` on run (`play("demo2.mp3")` for the MP3). `.mp3` files go through `mp3player.py`. Confirmed working end-to-end on hardware. Starting point for a future full SD-card music player. |
+| `mp3_player.py` | Plays `demo1.mp3` from the SD card, decoded on the board (`mp3player.py`). Same wiring and startup order as `music_player.py`; `play("other.mp3")` plays another file. Needs the MP3 firmware. Played all 56 s in real time with no errors on hardware (2026-12-02). |
 | `voice_recorder.py` | Touchscreen voice recorder (portrait): RECORD captures 10s from the onboard mic into RAM. Each recording is cleaned up in software (100Hz-4kHz band-pass, noise gate, normalization), then saved to the SD card as `rec_YYYYMMDD_HHMMSS.wav` (Mountain time, from one WiFi+NTP sync at startup via `local_time.py`; falls back to `recNNN.wav` if the sync fails). PLAY opens a scrollable list of the SD card's root `.wav` files; tapping one streams it from the card (44100Hz/16-bit PCM, mono or stereo). Each save is checked by reading back the file size; a failed save shows "Save failed", and the recording stays playable from the list as "(unsaved) last recording". With no card inserted, saving is skipped and PLAY replays the last recording from RAM. Confirmed working on hardware. |
 | `sound_meter.py` | Live mic level meter: ~10s sweeping dBFS history graph (`lv.chart`) plus a VU bar with peak hold, in portrait. Touch is never initialized (its I2C polling would put clicks into the mic). The spectrum view is a separate program, `spectrum_analyzer.py`. |
 | `spectrum_analyzer.py` | Live mic spectrum analyzer (portrait): 32 log-spaced bars from 86Hz to 16kHz, with peak-hold caps, from a 2048-point fixed-point FFT (`@micropython.viper`, Hann window) run 10 times a second. The bars are drawn into their own pixel buffer and sent straight to the panel, bypassing LVGL, which was too slow for them (see its docstring for the measurements). The scale runs -20 to -80 dB relative to a full-scale sine. Touch is never initialized, as in `sound_meter.py`. Confirmed working on hardware. |
@@ -78,9 +79,11 @@ on stock MicroPython too.
 | `local_time.py` | Helper module: WiFi connect (`wifi_secrets.py`), NTP sync, and Mountain Time (US DST rules). Copied from `ntp_clock.py`; used by `voice_recorder.py`. |
 | `es8311.py` | I2C driver for the ES8311 audio codec, ported from raptor09010's `Micropython-ES8311-Library`. Playback, plus mic/ADC input via `enable_mic()`. Used by `music_player.py`, `voice_recorder.py`, `sound_meter.py`, `spectrum_analyzer.py` and `rainbow_fade.py`. |
 | `wavplayer.py` | Non-blocking WAV-over-I2S player, from Mike Teachman's `micropython-i2s-examples` (via the same ES8311 library repo above). |
-| `mp3_to_wav.py` | **PC-side tool**, not a board script. Converts an MP3 to a 16-bit PCM WAV (this firmware has no MP3 decoder) using `miniaudio`; run with the project's `.venv`. |
+| `mp3player.py` | Non-blocking MP3 player with the same interface as `wavplayer.py`, decoding on the board with the firmware's `mp3` module (Helix). Skips ID3v2 tags; 44.1 kHz only (the rate `es8311.py` is set up for), mono or stereo. Decodes two frames per I2S callback (see its header comment). A 320 kbps stereo file uses ~63% of one core; `demo2.mp3` played through in real time with clean sound. Needs the MP3 firmware (see **Firmware**). Confirmed working on hardware 2026-12-02. |
+| `firmware_mods/` | C modules this project adds to the firmware build: `mp3/` is the `mp3` module's MicroPython wrapper around the Helix MP3 decoder. Its README has the steps to add it to the WSL build clone. |
+| `mp3_to_wav.py` | **PC-side tool**, not a board script. Converts an MP3 to a 16-bit PCM WAV using `miniaudio`. Still useful for MicroPythonOS, the old firmware image, MP3s that aren't 44.1 kHz, or to save CPU time while audio plays alongside a busy UI; run with the project's `.venv`. |
 | `jpg_to_rgb565.py` | **PC-side tool**, not a board script. Converts images to raw RGB565 files scaled to 480x320 and pre-rotated for landscape, for `seasons_fade.py`. Uses Pillow; run with the project's `.venv`. |
-| `demo1.mp3` / `demo1.wav` | Sample track. The `.wav` (produced by `mp3_to_wav.py`) is what actually gets copied to the SD card and played. |
+| `demo1.mp3` / `demo1.wav` | Sample track. The `.wav` was produced by `mp3_to_wav.py`; copy either one to the SD card. |
 | `screenshot.jpg` | Photo of `hello_world_display.py` running on the board. |
 | `st77922.py` / `_st77922_init.py` | ST77922 QSPI display driver, ported from Freenove's `ST77922.h`/`.cpp`. `_st77922_init.py` holds the panel init command table. Also has `ST77922Landscape`, a from-scratch software-rotation variant used by `ntp_clock.py` (see its docstring). |
 | `_st77922landscape_init.py` | Thin re-export of `_st77922_init.py`'s init table, required only because `display_driver_framework.DisplayDriver.init()` picks up the init module by class name (`ST77922Landscape` needs its own `_st77922landscape_init` module to be found at all) -- the actual init sequence is identical to `ST77922`'s. |
@@ -93,14 +96,16 @@ on stock MicroPython too.
 | `mpu6050_display.py` | GY-521 test: a bubble level, pitch/roll, X/Y/Z acceleration and rotation rate, and chip temperature, in portrait, refreshed every 100ms (lightly filtered). Calibrates the gyro and zeroes the level at startup, so keep the module flat and still for a second. Needs `mpu6050.py`. Touch isn't used. |
 | `led_blink.py` | Blinks an **external** LED on GPIO 45 (the board has no plain onboard LED; see **External LED on GPIO 45**). No firmware/display dependency. |
 | `rgb_led_blink_fnk0104n.py` | Cycles the onboard WS2812 RGB LED (GPIO 40) through red/green/blue. No firmware/display dependency. |
-| `firmware/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-8.bin` | The custom-built firmware binary (see below). |
+| `firmware/lvgl_micropy_mp3_2026-12-02.bin` | The custom-built firmware binary, with the `mp3` module (see below). |
+| `firmware/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-8.bin` | The previous firmware binary (2026-09-03), without the `mp3` module. |
 
 None of these scripts auto-run on boot — there's no `main.py`/`boot.py`. Run them manually
 from the REPL (`import hello_world_display`, etc.).
 
-`music_player.py` also needs `demo1.wav` copied to the root of a microSD card inserted in the
-board (fastest via a card reader, not WebREPL/serial — it's ~4.7MB), and `es8311.py` /
-`wavplayer.py` pushed alongside it like any other loose file.
+`music_player.py` also needs its audio file (`demo2.wav`, or an `.mp3`) copied to the root of a
+microSD card inserted in the board (use a card reader on the PC; copying megabytes over
+WebREPL/serial is slow), and `es8311.py` / `wavplayer.py` / `mp3player.py` pushed alongside it
+like any other loose file.
 
 ### External LED on GPIO 45
 
@@ -141,13 +146,16 @@ If `mpremote` isn't found after installing, Python's Scripts folder isn't on PAT
 
 ## Firmware
 
-Built from a clone of `lvgl_micropython` (WSL Ubuntu), with:
+Built from a clone of `lvgl_micropython` (WSL Ubuntu, commit `d2d2646`: MicroPython 1.27.0,
+LVGL 9.4.0, ESP-IDF 5.5.1), with the `mp3` module from `firmware_mods/` added (see
+`firmware_mods/README.md`), using:
 
 ```
 python3 make.py esp32 BOARD=ESP32_GENERIC_S3 BOARD_VARIANT=SPIRAM_OCT DISPLAY=st77922
 ```
 
-Flash `firmware/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-8.bin` with `esptool` at 460800
+Flash `firmware/lvgl_micropy_mp3_2026-12-02.bin` (the build's
+`build/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-8.bin`, renamed) with `esptool` at 460800
 baud. The board has no auto-reset circuitry on its native USB port, so flashing needs manual
 BOOT+RESET into download mode — and it enumerates on a *different* COM port in bootloader
 mode vs. running firmware.
@@ -267,10 +275,11 @@ frozen copies.
 
 ## Known limitations
 
-- **No MP3 decoding on-device.** This firmware has no MP3 decoder (MicroPython/ESP32 doesn't
-  ship one, and this project's build doesn't bundle one). `mp3_to_wav.py` decodes MP3s to WAV
-  on the PC instead; real on-device MP3 decoding would need a native C decoder (e.g.
-  libhelix-mp3) added to the firmware build.
+- **MP3 playback needs the 2026-12-02 firmware and 44.1 kHz files.** The `mp3` module is only
+  in `firmware/lvgl_micropy_mp3_2026-12-02.bin`; MicroPythonOS and the older image don't have
+  it. `es8311.py` only has clock settings for 44.1 kHz, so `mp3player.py` refuses other rates
+  (convert those with `mp3_to_wav.py`). Decoding a 320 kbps stereo file uses ~63% of one core,
+  so expect a busy LVGL screen and MP3 playback together to be slower than with WAV.
 - **WAV playback on MicroPythonOS skips during background HTTPS requests.** MPOS's audio path
   itself is clean: `demo2.wav` (121 s, 44.1 kHz stereo, from the SD card) played back at real
   time when no network request ran during it. But each TLS request blocks every Python thread,
