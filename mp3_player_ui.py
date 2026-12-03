@@ -24,7 +24,9 @@ How it's put together (see voice_recorder.py, which this copies, for the reasons
     restarts the callback chain if it hasn't run for STALL_MS.
   - Redraws are kept small: the time text changes once a second, the progress bar moves a
     few pixels, and file-list labels are clipped with "..." instead of the list's default
-    scrolling text, which would redraw forever while music decodes.
+    scrolling text, which would redraw forever while music decodes. A track or album title
+    too wide for the screen slides back and forth a few pixels per UI tick (_ScrollText); so does
+    one long row of the file browser at a time.
 """
 
 import gc
@@ -371,9 +373,95 @@ def _info_line(y, h, font, color):
     return label
 
 
-song_label = _info_line(54, 22, lv.font_montserrat_16, 0xFFFFFF)  # track title
+class _ScrollText:
+    """A one-line label that can slide sideways to show text too wide for its box.
+
+    LVGL's own SCROLL_CIRCULAR mode moves the text 1 px on every refresh (~30 redraws/s of the
+    whole strip, ~10 ms each), too much alongside MP3 decoding. Instead step() moves it a few
+    pixels per UI tick (10/s), pausing at each end. Text that fits never redraws.
+
+    The main screen's title lines scroll all the time. A browser row rests with its text cut
+    off by "...", and scrolls only while _scroll_rows() has picked it (one row at a time).
+    """
+
+    STEP = 4  # px moved per UI tick
+    PAUSE_TICKS = 15  # UI ticks (1.5 s) to wait at each end
+
+    def __init__(self, box, h, font, margin=0, centered=False, always=False):
+        self.box, self.font, self.margin, self.always = box, font, margin, always
+        label = self.label = lv.label(box)
+        label.set_style_text_font(font, 0)
+        label.set_height(h)
+        if centered:
+            label.set_style_text_align(lv.TEXT_ALIGN.CENTER, 0)
+        self.scrolling = False
+        self.text_w = 0
+        self.set_text("")
+
+    def set_text(self, text):
+        size = lv.point_t()
+        lv.text_get_size(size, text, self.font, 0, 0, 10000, lv.TEXT_FLAG.NONE)
+        self.text_w = size.x
+        self.label.set_text(text)
+        if self.always:
+            self.start_scroll()
+        else:
+            self.stop_scroll()
+
+    def too_wide(self):
+        return self.text_w > self.box.get_width() - 2 * self.margin
+
+    def start_scroll(self):
+        """Lays the text out for sliding; returns False (nothing to do) if it fits."""
+        self.box.update_layout()
+        room = self.box.get_width() - 2 * self.margin
+        label = self.label
+        label.set_long_mode(lv.label.LONG_MODE.CLIP)
+        label.set_width(lv.SIZE_CONTENT if self.text_w > room else room)
+        label.set_x(self.margin)
+        # Pixel positions the text slides between; equal when it fits.
+        self.start = self.margin
+        self.end = min(self.start, self.start + room - self.text_w)
+        self.x, self.dir, self.wait = self.start, -1, self.PAUSE_TICKS
+        self.scrolling = self.end < self.start
+        return self.scrolling
+
+    def stop_scroll(self):
+        """Shows the start of the text, cut off with "..." if it doesn't fit."""
+        self.scrolling = False
+        label = self.label
+        label.set_width(lv.pct(100))  # the browser rows have no margin
+        label.set_long_mode(lv.label.LONG_MODE.DOTS)
+        label.set_x(self.margin)
+
+    def step(self):
+        """Moves the text one step; True when it has just slid back to its start."""
+        if not self.scrolling:
+            return False
+        if self.wait:
+            self.wait -= 1
+            return False
+        self.x += self.dir * self.STEP
+        back = False
+        if self.x <= self.end:
+            self.x, self.dir, self.wait = self.end, 1, self.PAUSE_TICKS
+        elif self.x >= self.start:
+            self.x, self.dir, self.wait = self.start, -1, self.PAUSE_TICKS
+            back = True
+        self.label.set_x(self.x)
+        return back
+
+
+def _scroll_line(y, h, font, color):
+    box = _panel(screen, 0, y, DISPLAY_WIDTH, h, BG)  # clips the label
+    line = _ScrollText(box, h, font, margin=12, centered=True, always=True)
+    line.label.set_style_text_color(lv.color_hex(color), 0)
+    return line
+
+
+song_line = _scroll_line(54, 22, lv.font_montserrat_16, 0xFFFFFF)  # track title
 artist_label = _info_line(76, 22, lv.font_montserrat_16, 0xC0C0C0)  # performer
-album_label = _info_line(98, 20, lv.font_montserrat_14, 0xA0A0A0)
+album_line = _scroll_line(98, 20, lv.font_montserrat_14, 0xA0A0A0)
 folder_label = _info_line(120, 20, lv.font_montserrat_12, DIM_TEXT)
 
 # The fonts only have ASCII glyphs (plus LVGL's symbols): anything else would come out
@@ -446,12 +534,14 @@ _browse_dir = SD_MOUNT
 # _fill_titles(): reading every file's tags up front would hold up the decoder for ~10 ms
 # per file (440 ms for the first read after mounting). Titles are kept for later visits.
 _titles = {}  # path -> title from its ID3 tags, or "" when it has none
-_title_queue = []  # (row label, path) still to look up
+_title_queue = []  # (row's _ScrollText, path) still to look up
+_rows = []  # the open browser's rows, as _ScrollText
+_row_scrolling = -1  # index in _rows of the row now scrolling, or -1
 TITLE_BUDGET_MS = 20  # time per UI tick (every 100 ms) spent reading tags
 
 
 def open_browser(folder=None):
-    global _browser, _browse_dir, _last_ui, _title_queue
+    global _browser, _browse_dir, _last_ui, _title_queue, _row_scrolling
     if not _sd_ok:
         return
     folder = folder or _browse_dir
@@ -462,6 +552,8 @@ def open_browser(folder=None):
             open_browser(SD_MOUNT)
         return
     _browse_dir = folder
+    _rows.clear()
+    _row_scrolling = -1
     old = _browser
     _browser = _panel(screen, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, BG)
     _browser.set_style_text_font(lv.font_montserrat_16, 0)
@@ -493,18 +585,25 @@ def open_browser(folder=None):
     file_list.set_style_pad_row(0, 0)
 
     def add_row(icon, text, color, cb):
-        row = file_list.add_button(icon, text)
+        row = file_list.add_button(icon, None)
         row.set_height(ROW_HEIGHT)
         row.set_style_bg_color(lv.color_hex(0x101010), 0)
         row.set_style_text_color(lv.color_hex(color), 0)
         row.set_style_border_color(lv.color_hex(0x303030), 0)
-        # The list's default for long names is endlessly scrolling text, which would keep
-        # redrawing (and eat CPU the decoder needs). Cut them off with "..." instead.
-        label = row.get_child(row.get_child_count() - 1)
-        label.set_long_mode(lv.label.LONG_MODE.DOTS)
-        label.set_height(20)  # one line: "..." only applies to a fixed-height label
         row.add_event_cb(cb, lv.EVENT.CLICKED, None)
-        return label
+        # The list's own label would scroll long names endlessly, redrawing all the time (and
+        # eating CPU the decoder needs). Instead the text sits in a clipping box of its own,
+        # cut off with "...", and _scroll_rows() slides one long row at a time.
+        box = lv.obj(row)
+        box.remove_style_all()
+        box.set_height(20)
+        box.set_flex_grow(1)
+        box.remove_flag(lv.obj.FLAG.CLICKABLE)  # taps go to the row
+        box.remove_flag(lv.obj.FLAG.SCROLLABLE)
+        line = _ScrollText(box, 20, lv.font_montserrat_16)
+        line.set_text(text)
+        _rows.append(line)
+        return line
 
     if folder != SD_MOUNT:
         add_row(lv.SYMBOL.UP, "..", 0xC0C0C0, lambda _e: open_browser(_parent(folder)))
@@ -516,11 +615,11 @@ def open_browser(folder=None):
     for i, name in enumerate(files):
         current = _index >= 0 and _index < len(_playlist) and _playlist[_index] == paths[i]
         title = _titles.get(paths[i])
-        label = add_row(lv.SYMBOL.AUDIO, _ascii(title) if title else name,
+        line = add_row(lv.SYMBOL.AUDIO, _ascii(title) if title else name,
                         ACCENT if current else 0xFFFFFF,
                         lambda _e, ps=paths, i=i: _pick(ps, i))
         if title is None:
-            _title_queue.append((label, paths[i]))
+            _title_queue.append((line, paths[i]))
     if not dirs and not files:
         file_list.add_text("No folders or .mp3 files here")
     gc.collect()
@@ -530,14 +629,35 @@ def _fill_titles():
     """Swaps file names for track titles in the open browser, for up to TITLE_BUDGET_MS."""
     t0 = time.ticks_ms()
     while _title_queue and time.ticks_diff(time.ticks_ms(), t0) < TITLE_BUDGET_MS:
-        label, path = _title_queue.pop(0)
+        line, path = _title_queue.pop(0)
         try:
             title = id3.read_tags(path).get("title", "")
         except OSError:
             title = ""
         _titles[path] = title
         if title:
-            label.set_text(_ascii(title))
+            line.set_text(_ascii(title))
+
+
+def _scroll_rows():
+    """Slides one too-long, on-screen browser row back and forth, then moves on to the next."""
+    global _row_scrolling
+    n = len(_rows)
+    if 0 <= _row_scrolling < n:
+        line = _rows[_row_scrolling]
+        if not line.scrolling:
+            pass  # its text was just replaced (a title came in): pick again
+        elif line.step():
+            line.stop_scroll()  # one full pass done
+        else:
+            return
+    for k in range(1, n + 1):
+        i = (_row_scrolling + k) % n
+        line = _rows[i]
+        if line.too_wide() and line.box.is_visible() and line.start_scroll():
+            _row_scrolling = i
+            return
+    _row_scrolling = -1
 
 
 def close_browser():
@@ -545,6 +665,7 @@ def close_browser():
     if _browser is None:
         return
     _title_queue = []  # its labels are about to be deleted
+    _rows.clear()
     _browser.delete_async()
     _browser = None
     _last_ui = None  # redraw the main screen's text next tick
@@ -588,6 +709,7 @@ def _refresh_ui(_timer):
 
     if _browser is not None:
         _fill_titles()
+        _scroll_rows()
         return  # covers the whole screen
 
     playing = state != Mp3Player.STOP and _index >= 0
@@ -616,14 +738,20 @@ def _refresh_ui(_timer):
     paused = state == Mp3Player.PAUSE or not playing
     ui = (song, folder, when, fill, paused, volume, artist, album)
     if ui == _last_ui:
+        song_line.step()
+        album_line.step()
         return
     last, _last_ui = _last_ui, ui
     if last is None or last[0] != song:
-        song_label.set_text(_ascii(song))
+        song_line.set_text(_ascii(song))
+    else:
+        song_line.step()
     if last is None or last[6] != artist:
         artist_label.set_text(_ascii(artist))
     if last is None or last[7] != album:
-        album_label.set_text(_ascii(album))
+        album_line.set_text(_ascii(album))
+    else:
+        album_line.step()
     if last is None or last[1] != folder:
         folder_label.set_text(_ascii(folder))
     if last is None or last[2] != when:
