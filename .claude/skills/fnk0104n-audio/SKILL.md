@@ -156,6 +156,13 @@ least one of them (this one) was wrong.
   is unknown. Don't trust `write()`'s return value for anything important: `_save()` checks
   `os.stat()` afterwards, reports "Save failed" if the size is wrong, and the picker offers the
   RAM copy as "(unsaved) last recording".
+- **Second form, seen 2026-12-03: files of the right size, full of garbage.** A file copied
+  on the board (SD to SD, for testing `mp3_player_ui.py`) played with skips. Its size matched
+  the original, but its SHA-256 didn't. A pattern-write test from a clean boot (nothing but
+  the SD card mounted) gave the same result: about 200 of every 256 sectors read back as
+  random-looking data, different on each run, whether written 512 bytes or 32 KB at a time.
+  Reads were correct: the original file matched the PC's copy. `_save()`'s size check
+  would not catch this. Anything the board writes that matters needs a read-back compare.
 
 
 ## On-device MP3 decoding (`mp3` module, `mp3player.py`)

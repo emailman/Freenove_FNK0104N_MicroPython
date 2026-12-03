@@ -1,0 +1,645 @@
+"""
+Touch-screen MP3 player for the FNK0104N (portrait). BROWSE opens a file browser for the
+microSD card: tap a folder to open it, ".." to go back up, or an .mp3 file to play it. The
+other .mp3 files in that folder become the playlist, so PREV / NEXT step through it, and the
+next one starts by itself when a song ends.
+
+Needs firmware/lvgl_micropy_mp3_2026-12-02.bin (the `mp3` module) and these files on the
+board: st77922.py, _st77922_init.py, st77922_touch.py, es8311.py, mp3player.py, id3.py.
+Copy the music onto the SD card on the PC.
+
+The main screen shows the song's title, performer and album from its ID3 tags (id3.py), or
+the file name when it has no title tag. The browser lists songs by title too (file name
+when there's none), still in file-name order; titles appear a moment after a folder opens. The built-in fonts only have ASCII, so accented
+letters are shown without their accents, and other non-ASCII characters as "?". Only 44.1 kHz MP3s play (see es8311.py); others show an
+error. macOS "._" files and other hidden files are left out of the browser.
+
+How it's put together (see voice_recorder.py, which this copies, for the reasons):
+  - Display/QSPI first, then the loose-file imports (touch, codec, mp3player).
+  - The codec shares the touch driver's I2C bus (host 0 can't be opened twice).
+  - Each song gets a fresh I2S channel, and the codec is re-initialized after BCLK is
+    running (it takes its clock from BCLK). The player is held in PAUSE (silence) while
+    that happens, so the start of the song isn't lost.
+  - I2S callbacks can be dropped when the micropython.schedule() queue is full; the UI timer
+    restarts the callback chain if it hasn't run for STALL_MS.
+  - Redraws are kept small: the time text changes once a second, the progress bar moves a
+    few pixels, and file-list labels are clipped with "..." instead of the list's default
+    scrolling text, which would redraw forever while music decodes.
+"""
+
+import gc
+import time
+
+import lvgl as lv
+import lcd_bus
+from machine import SPI
+
+import st77922
+from task_handler import TaskHandler
+
+DISPLAY_WIDTH = 320
+DISPLAY_HEIGHT = 480
+BUFFER_ROWS = 40
+
+qspi_bus = SPI.Bus(host=2, sck=12, quad_pins=(11, 13, 14, 9))
+data_bus = lcd_bus.SPIBus(spi_bus=qspi_bus, dc=-1, cs=10, freq=80_000_000, spi_mode=0, quad=True)
+
+gc.collect()
+frame_buffer = data_bus.allocate_framebuffer(
+    DISPLAY_WIDTH * BUFFER_ROWS * 2, lcd_bus.MEMORY_SPIRAM | lcd_bus.MEMORY_DMA
+)
+
+display = st77922.ST77922(
+    data_bus=data_bus,
+    display_width=DISPLAY_WIDTH,
+    display_height=DISPLAY_HEIGHT,
+    frame_buffer1=frame_buffer,
+    backlight_pin=41,
+    backlight_on_state=st77922.STATE_HIGH,
+    color_space=lv.COLOR_FORMAT.RGB565,
+    rgb565_byte_swap=True,
+)
+display.init()
+display.set_power(True)
+display.set_backlight(100)
+
+# Loose-file imports only after the display's esp_lcd panel IO is up (see CLAUDE.md).
+gc.collect()
+import os
+
+import i2c
+import st77922_touch
+from machine import Pin, SDCard
+from es8311 import ES8311
+from mp3player import Mp3Player
+import id3
+
+touch_i2c_bus = i2c.I2C.Bus(host=0, scl=39, sda=38, freq=100_000)
+touch_device = i2c.I2C.Device(
+    bus=touch_i2c_bus, dev_id=st77922_touch.I2C_ADDR, reg_bits=st77922_touch.BITS
+)
+touch = st77922_touch.ST77922Touch(device=touch_device, reset_pin=48, int_pin=47)
+
+# --- Audio ---------------------------------------------------------------------------------
+
+# Where the sound goes:
+#   "speaker": the onboard ES8311 codec and speaker amp (I2S on internal pins 18/21/15).
+#   "aux":     an external I2S DAC board with a 3.5 mm jack (e.g. a PCM5102A board), wired to
+#              the "Extended IO" (P3) and "UART" (P2) headers -- for a speaker's AUX input:
+#                  DAC BCK  <- GPIO46 (P3 pin 3)      DAC VIN <- 3V3 (P3 pin 1)
+#                  DAC LCK  <- GPIO45 (P3 pin 4)      DAC GND <- GND (P3 pin 2)
+#                  DAC DIN  <- GPIO43 (P2 pin 3, TXD0)
+#              The codec and amp stay off, and the volume buttons are hidden: turn the
+#              speaker's own volume down before the first test, since the DAC puts out full
+#              line level. GPIO43 is UART0's transmit pin, which this firmware only uses for a
+#              copy of the REPL output (the REPL itself is on the native USB port), so taking
+#              it over is harmless. GPIO44 (UART0 receive) is left alone: driving it would feed
+#              noise into the REPL as if it were typed.
+AUDIO_OUT = "speaker"
+
+I2S_ID = 0
+if AUDIO_OUT == "aux":
+    I2S_BCK = 46
+    I2S_WS = 45
+    I2S_SD = 43
+else:
+    I2S_BCK = 18
+    I2S_WS = 21
+    I2S_SD = 15
+AUX = AUDIO_OUT == "aux"
+I2S_IBUF = 64000  # see FRAMES_PER_WRITE
+AMP_ENABLE_PIN = 1  # active-LOW
+
+SD_CLK = 5
+SD_CMD = 4
+SD_DATA = (6, 7, 2, 3)
+SD_MOUNT = "/sd"
+
+# MP3 frames decoded per I2S callback (26.1 ms of audio each). mp3player.py's default of 2
+# keeps up on its own, but measured here, with LVGL and touch polling running too, callbacks
+# came only 16 times a second: 32 frames/s for the 38.3 needed (84% speed). More frames per
+# callback means fewer callbacks to wait for.
+FRAMES_PER_WRITE = 6
+VOLUME_STEP = 5
+STALL_MS = 500
+
+codec = ES8311(touch_i2c_bus)
+amp_enable = Pin(AMP_ENABLE_PIN, Pin.OUT, value=1)  # off until something plays
+volume = 70
+
+
+class _Player(Mp3Player):
+    """Mp3Player that counts its I2S callbacks, so a dropped callback can be spotted."""
+
+    calls = 0
+
+    def i2s_callback(self, arg):
+        self.calls += 1
+        super().i2s_callback(arg)
+
+
+gc.collect()
+player = _Player(id=I2S_ID, sck_pin=I2S_BCK, ws_pin=I2S_WS, sd_pin=I2S_SD,
+                 ibuf=I2S_IBUF, root="/", frames_per_write=FRAMES_PER_WRITE)
+
+
+def _mount_sd():
+    if SD_MOUNT.strip("/") in os.listdir("/"):
+        return True
+    try:
+        os.mount(SDCard(slot=1, width=4, clk=SD_CLK, cmd=SD_CMD, data_pins=SD_DATA), SD_MOUNT)
+        return True
+    except OSError as e:
+        print("No SD card:", e)
+        return False
+
+
+_sd_ok = _mount_sd()
+
+# --- SD card browsing ----------------------------------------------------------------------
+
+
+def _list_dir(path):
+    """Returns (folders, mp3s) in path, each sorted by name, case ignored."""
+    dirs, files = [], []
+    for entry in os.ilistdir(path):
+        name, kind = entry[0], entry[1]
+        if name.startswith(".") or name == "System Volume Information":
+            continue  # hidden: macOS "._" files, Windows' own folder
+        if kind == 0x4000:
+            dirs.append(name)
+        elif name.lower().endswith(".mp3"):
+            files.append(name)
+    dirs.sort(key=lambda n: n.lower())
+    files.sort(key=lambda n: n.lower())
+    return dirs, files
+
+
+def _join(folder, name):
+    return folder + "/" + name if folder != "/" else "/" + name
+
+
+def _parent(folder):
+    if folder == SD_MOUNT:
+        return folder
+    return folder[:folder.rfind("/")] or "/"
+
+
+# --- Playback ------------------------------------------------------------------------------
+
+_playlist = []  # full paths of the .mp3 files in the folder the current song came from
+_index = -1
+_pending = None  # index to start once the previous song's I2S channel has shut down
+_user_stopped = True
+_last_calls = 0
+_last_progress = 0
+_message = ""  # error/status text shown instead of the song info
+_track_seconds = 0  # from the ID3 TLEN tag, else estimated from file size and bitrate
+_tags = {}  # the current song's ID3 title/artist/album (see id3.py)
+
+
+def _start(index):
+    """Starts _playlist[index]. The player must be in STOP."""
+    global _index, _user_stopped, _message, _track_seconds, _last_progress, _tags
+    _index = index
+    _tags = {}
+    path = _playlist[index]
+    # Read the tags before the audio starts: the first read after mounting took 440 ms,
+    # longer than the I2S buffer lasts (later reads take ~10 ms).
+    try:
+        _tags = id3.read_tags(path)  # a few small reads: big frames (album art) are skipped
+    except OSError:
+        pass
+    _titles[path] = _tags.get("title", "")
+    if not AUX:
+        amp_enable.value(0)
+    try:
+        player.play(path.lstrip("/"))  # root is "/"
+    except (OSError, ValueError) as e:
+        _message = str(e).split(": ", 1)[-1] if isinstance(e, ValueError) else "Can't open file"
+        _user_stopped = True
+        amp_enable.value(1)
+        return
+    if not AUX:
+        player.state = Mp3Player.PAUSE  # silence while the codec locks onto BCLK
+        time.sleep_ms(50)
+        codec.power_on()
+        codec.set_volume(volume)
+        player.state = Mp3Player.RESUME
+    _message = ""
+    _user_stopped = False
+    _last_progress = time.ticks_ms()
+    if "length_ms" in _tags:
+        _track_seconds = _tags["length_ms"] // 1000
+    else:
+        try:
+            size = os.stat(path)[6] - player.audio_start
+            _track_seconds = size * 8 // player.bitrate if player.bitrate else 0
+        except OSError:
+            _track_seconds = 0
+
+
+def play_index(index):
+    """Plays _playlist[index], stopping whatever is playing first."""
+    global _pending, _user_stopped
+    if not 0 <= index < len(_playlist):
+        return
+    if player.state == Mp3Player.STOP:
+        _start(index)
+    else:
+        _user_stopped = True
+        _pending = index  # _refresh_ui starts it once the stop has finished
+        _stop_now()
+
+
+def toggle_pause():
+    if player.state == Mp3Player.PLAY:
+        player.pause()
+    elif player.state == Mp3Player.PAUSE:
+        player.resume()
+    elif _playlist and _pending is None:
+        play_index(max(_index, 0))  # stopped: start the current song again
+
+
+def stop():
+    global _user_stopped, _pending
+    _user_stopped = True
+    _pending = None
+    _stop_now()
+
+
+def _stop_now():
+    # The player lets its buffered audio (up to ~0.7 s) play out before stopping, which is
+    # right at the end of a song but sounds sluggish after a tap: mute that part. _start()
+    # sets the volume again.
+    if not AUX and player.state not in (Mp3Player.STOP, Mp3Player.FLUSH):
+        codec.set_volume(0)
+    player.stop()
+
+
+def step(delta):
+    if _playlist:
+        play_index((max(_index, 0) + delta) % len(_playlist))
+
+
+def change_volume(delta):
+    global volume
+    volume = max(0, min(100, volume + delta))
+    if not AUX and player.state not in (Mp3Player.STOP, Mp3Player.FLUSH):
+        codec.set_volume(volume)
+
+
+def _check_stall():
+    global _last_calls, _last_progress, _stalls
+    if player.state == Mp3Player.STOP:
+        return
+    now = time.ticks_ms()
+    if player.calls != _last_calls:
+        _last_calls, _last_progress = player.calls, now
+    elif time.ticks_diff(now, _last_progress) > STALL_MS:
+        _stalls += 1
+        _last_progress = now
+        player.i2s_callback(None)
+
+
+_stalls = 0  # REPL diagnostic
+
+# --- UI: main screen -----------------------------------------------------------------------
+
+BG = 0x000000
+BUTTON_COLOR = 0x303030
+ACCENT = 0x0080FF
+DIM_TEXT = 0x808080
+
+screen = lv.screen_active()
+screen.set_style_bg_color(lv.color_hex(BG), 0)
+screen.remove_flag(lv.obj.FLAG.SCROLLABLE)
+
+
+def _panel(parent, x, y, w, h, color):
+    panel = lv.obj(parent)
+    panel.set_size(w, h)
+    panel.set_pos(x, y)
+    panel.set_style_bg_color(lv.color_hex(color), 0)
+    panel.set_style_bg_opa(lv.OPA.COVER, 0)
+    panel.set_style_border_width(0, 0)
+    panel.set_style_radius(0, 0)
+    panel.set_style_pad_all(0, 0)
+    panel.remove_flag(lv.obj.FLAG.SCROLLABLE)
+    return panel
+
+
+def _scaled_label(parent, text, color, scale):
+    # Only 12/14/16 px fonts on this firmware: scale around the label's center instead.
+    label = lv.label(parent)
+    label.set_text(text)
+    label.set_style_text_color(lv.color_hex(color), 0)
+    label.set_style_transform_pivot_x(lv.pct(50), 0)
+    label.set_style_transform_pivot_y(lv.pct(50), 0)
+    label.set_style_transform_scale(int(lv.SCALE_NONE * scale), 0)
+    return label
+
+
+def _button(x, y, w, h, text, action, color=BUTTON_COLOR):
+    # 2 px gaps between buttons, drawn as the screen's black background.
+    b = _panel(screen, x + 2, y + 2, w - 4, h - 4, color)
+    b.set_style_radius(8, 0)
+    b.add_flag(lv.obj.FLAG.CLICKABLE)
+    b.set_style_bg_color(lv.color_hex(ACCENT), lv.STATE.PRESSED)
+    b.add_event_cb(lambda _e: action(), lv.EVENT.CLICKED, None)
+    label = _scaled_label(b, text, 0xFFFFFF, 2)
+    label.center()
+    return b, label
+
+
+title = _scaled_label(screen, "MP3 Player", 0xFFFFFF, 2)
+title.align(lv.ALIGN.TOP_MID, 0, 16)
+
+
+def _info_line(y, h, font, color):
+    # One line of song info in its own fixed strip, so a change only redraws that strip.
+    # Too-long text is cut off with "..." (the label's height is one line).
+    box = _panel(screen, 0, y, DISPLAY_WIDTH, h, BG)
+    label = lv.label(box)
+    label.set_size(DISPLAY_WIDTH - 24, h)
+    label.set_long_mode(lv.label.LONG_MODE.DOTS)
+    label.set_style_text_font(font, 0)
+    label.set_style_text_color(lv.color_hex(color), 0)
+    label.set_style_text_align(lv.TEXT_ALIGN.CENTER, 0)
+    label.set_text("")
+    label.center()
+    return label
+
+
+song_label = _info_line(54, 22, lv.font_montserrat_16, 0xFFFFFF)  # track title
+artist_label = _info_line(76, 22, lv.font_montserrat_16, 0xC0C0C0)  # performer
+album_label = _info_line(98, 20, lv.font_montserrat_14, 0xA0A0A0)
+folder_label = _info_line(120, 20, lv.font_montserrat_12, DIM_TEXT)
+
+# The fonts only have ASCII glyphs (plus LVGL's symbols): anything else would come out
+# blank. Swap common accented letters and typographic punctuation for plain ASCII.
+_ACCENTED = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖØòóôõöøÙÚÛÜùúûüÝýÿ"
+_PLAIN = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOOooooooUUUUuuuuYyy"
+_SPECIAL = {"ß": "ss", "Æ": "AE", "æ": "ae", "Œ": "OE", "œ": "oe", "‘": "'", "’": "'",
+            "“": '"', "”": '"', "–": "-", "—": "-", "…": "..."}
+
+
+def _ascii(text):
+    if all(ord(c) < 128 for c in text):
+        return text
+    out = []
+    for c in text:
+        if ord(c) < 128:
+            out.append(c)
+        elif c in _SPECIAL:
+            out.append(_SPECIAL[c])
+        else:
+            i = _ACCENTED.find(c)
+            out.append(_PLAIN[i] if i >= 0 else "?")
+    return "".join(out)
+
+BAR_X = 20
+BAR_Y = 150
+BAR_W = DISPLAY_WIDTH - 2 * BAR_X
+BAR_H = 12
+bar_track = _panel(screen, BAR_X, BAR_Y, BAR_W, BAR_H, 0x303030)
+bar_fill = _panel(bar_track, 0, 0, 0, BAR_H, ACCENT)
+
+time_box = _panel(screen, 0, 168, DISPLAY_WIDTH, 24, BG)
+time_label = lv.label(time_box)
+time_label.set_style_text_font(lv.font_montserrat_16, 0)
+time_label.set_style_text_color(lv.color_hex(0xC0C0C0), 0)
+time_label.set_text("")
+time_label.center()
+
+ROW_H = 92
+ROW1 = 200
+ROW2 = ROW1 + ROW_H
+ROW3 = ROW2 + ROW_H
+QUARTER = DISPLAY_WIDTH // 4
+THIRD = DISPLAY_WIDTH // 3
+
+_button(0, ROW1, QUARTER, ROW_H, lv.SYMBOL.PREV, lambda: step(-1))
+_, play_label = _button(QUARTER, ROW1, QUARTER, ROW_H, lv.SYMBOL.PLAY, toggle_pause)
+_button(2 * QUARTER, ROW1, QUARTER, ROW_H, lv.SYMBOL.STOP, stop)
+_button(3 * QUARTER, ROW1, QUARTER, ROW_H, lv.SYMBOL.NEXT, lambda: step(1))
+
+if not AUX:  # the DAC has no volume control: use the speaker's own
+    _button(0, ROW2, THIRD, ROW_H, lv.SYMBOL.MINUS, lambda: change_volume(-VOLUME_STEP))
+volume_box = _panel(screen, THIRD, ROW2, DISPLAY_WIDTH - 2 * THIRD, ROW_H, BG)
+volume_label = _scaled_label(volume_box, "", 0xFFFFFF, 1.5)
+volume_label.center()
+if not AUX:
+    _button(DISPLAY_WIDTH - THIRD, ROW2, THIRD, ROW_H, lv.SYMBOL.PLUS,
+            lambda: change_volume(VOLUME_STEP))
+
+_button(0, ROW3, DISPLAY_WIDTH, DISPLAY_HEIGHT - ROW3, lv.SYMBOL.DIRECTORY + "  BROWSE",
+        lambda: open_browser(), 0x004080)
+
+# --- UI: file browser (full-screen overlay, built on demand) -------------------------------
+
+HEADER_H = 56
+ROW_HEIGHT = 52
+_browser = None
+_browse_dir = SD_MOUNT
+# Track titles are filled into the browser's rows after it opens, a few per UI tick, from
+# _fill_titles(): reading every file's tags up front would hold up the decoder for ~10 ms
+# per file (440 ms for the first read after mounting). Titles are kept for later visits.
+_titles = {}  # path -> title from its ID3 tags, or "" when it has none
+_title_queue = []  # (row label, path) still to look up
+TITLE_BUDGET_MS = 20  # time per UI tick (every 100 ms) spent reading tags
+
+
+def open_browser(folder=None):
+    global _browser, _browse_dir, _last_ui, _title_queue
+    if not _sd_ok:
+        return
+    folder = folder or _browse_dir
+    try:
+        dirs, files = _list_dir(folder)
+    except OSError:
+        if folder != SD_MOUNT:
+            open_browser(SD_MOUNT)
+        return
+    _browse_dir = folder
+    old = _browser
+    _browser = _panel(screen, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, BG)
+    _browser.set_style_text_font(lv.font_montserrat_16, 0)
+    if old is not None:
+        old.delete_async()  # we're inside an event callback of one of its children
+
+    header = _panel(_browser, 0, 0, DISPLAY_WIDTH, HEADER_H, BUTTON_COLOR)
+    header.add_flag(lv.obj.FLAG.CLICKABLE)
+    header.add_event_cb(lambda _e: close_browser(), lv.EVENT.CLICKED, None)
+    back = lv.label(header)
+    back.set_text(lv.SYMBOL.LEFT + " Back")
+    back.set_style_text_color(lv.color_hex(0xFFFFFF), 0)
+    back.align(lv.ALIGN.LEFT_MID, 12, 0)
+    where = lv.label(header)
+    where.set_width(DISPLAY_WIDTH - 110)
+    where.set_long_mode(lv.label.LONG_MODE.DOTS)
+    where.set_style_text_align(lv.TEXT_ALIGN.RIGHT, 0)
+    where.set_style_text_color(lv.color_hex(0xC0C0C0), 0)
+    where.set_text(folder[len(SD_MOUNT):] or "/")
+    where.align(lv.ALIGN.RIGHT_MID, -12, 0)
+
+    file_list = lv.list(_browser)
+    file_list.set_size(DISPLAY_WIDTH, DISPLAY_HEIGHT - HEADER_H)
+    file_list.set_pos(0, HEADER_H)
+    file_list.set_style_bg_color(lv.color_hex(BG), 0)
+    file_list.set_style_border_width(0, 0)
+    file_list.set_style_radius(0, 0)
+    file_list.set_style_pad_all(0, 0)
+    file_list.set_style_pad_row(0, 0)
+
+    def add_row(icon, text, color, cb):
+        row = file_list.add_button(icon, text)
+        row.set_height(ROW_HEIGHT)
+        row.set_style_bg_color(lv.color_hex(0x101010), 0)
+        row.set_style_text_color(lv.color_hex(color), 0)
+        row.set_style_border_color(lv.color_hex(0x303030), 0)
+        # The list's default for long names is endlessly scrolling text, which would keep
+        # redrawing (and eat CPU the decoder needs). Cut them off with "..." instead.
+        label = row.get_child(row.get_child_count() - 1)
+        label.set_long_mode(lv.label.LONG_MODE.DOTS)
+        label.set_height(20)  # one line: "..." only applies to a fixed-height label
+        row.add_event_cb(cb, lv.EVENT.CLICKED, None)
+        return label
+
+    if folder != SD_MOUNT:
+        add_row(lv.SYMBOL.UP, "..", 0xC0C0C0, lambda _e: open_browser(_parent(folder)))
+    for name in dirs:
+        add_row(lv.SYMBOL.DIRECTORY, name, 0xFFD040,
+                lambda _e, p=_join(folder, name): open_browser(p))
+    paths = [_join(folder, n) for n in files]
+    _title_queue = []
+    for i, name in enumerate(files):
+        current = _index >= 0 and _index < len(_playlist) and _playlist[_index] == paths[i]
+        title = _titles.get(paths[i])
+        label = add_row(lv.SYMBOL.AUDIO, _ascii(title) if title else name,
+                        ACCENT if current else 0xFFFFFF,
+                        lambda _e, ps=paths, i=i: _pick(ps, i))
+        if title is None:
+            _title_queue.append((label, paths[i]))
+    if not dirs and not files:
+        file_list.add_text("No folders or .mp3 files here")
+    gc.collect()
+
+
+def _fill_titles():
+    """Swaps file names for track titles in the open browser, for up to TITLE_BUDGET_MS."""
+    t0 = time.ticks_ms()
+    while _title_queue and time.ticks_diff(time.ticks_ms(), t0) < TITLE_BUDGET_MS:
+        label, path = _title_queue.pop(0)
+        try:
+            title = id3.read_tags(path).get("title", "")
+        except OSError:
+            title = ""
+        _titles[path] = title
+        if title:
+            label.set_text(_ascii(title))
+
+
+def close_browser():
+    global _browser, _last_ui, _title_queue
+    if _browser is None:
+        return
+    _title_queue = []  # its labels are about to be deleted
+    _browser.delete_async()
+    _browser = None
+    _last_ui = None  # redraw the main screen's text next tick
+
+
+def _pick(paths, i):
+    global _playlist
+    close_browser()
+    _playlist = paths
+    play_index(i)
+
+
+# --- UI refresh ----------------------------------------------------------------------------
+
+_last_ui = None
+
+
+def _fmt(seconds):
+    return "%d:%02d" % (seconds // 60, seconds % 60)
+
+
+def _refresh_ui(_timer):
+    global _pending, _last_ui, _user_stopped
+    _check_stall()
+
+    state = player.state
+    if state == Mp3Player.STOP:
+        if _pending is not None:
+            i, _pending = _pending, None
+            _start(i)
+            state = player.state
+        elif not _user_stopped and _playlist:
+            # The song ended by itself: go on to the next one in its folder.
+            if _index + 1 < len(_playlist):
+                _start(_index + 1)
+                state = player.state
+            else:
+                _user_stopped = True
+        if player.state == Mp3Player.STOP and _pending is None:
+            amp_enable.value(1)
+
+    if _browser is not None:
+        _fill_titles()
+        return  # covers the whole screen
+
+    playing = state != Mp3Player.STOP and _index >= 0
+    artist = album = folder = ""
+    if _index >= 0 and _playlist:
+        path = _playlist[_index]
+        name = path[path.rfind("/") + 1:]
+        folder = _parent(path)[len(SD_MOUNT):] or "/"
+        folder = "%s  (%d of %d)" % (folder, _index + 1, len(_playlist))
+        if _message:
+            song, artist = _message, name
+        else:
+            # No title tag: show the file name instead.
+            song = _tags.get("title") or (name[:-4] if name.lower().endswith(".mp3") else name)
+            artist = _tags.get("artist", "")
+            album = _tags.get("album", "")
+    else:
+        song = "Tap BROWSE to pick a song" if _sd_ok else "Insert an SD card and reset"
+    if playing:
+        elapsed = player.frames * 1152 // 44100
+        total = _track_seconds
+        when = _fmt(elapsed) + (" / " + _fmt(total) if total else "")
+        fill = min(BAR_W, elapsed * BAR_W // total) if total else 0
+    else:
+        when, fill = "", 0
+    paused = state == Mp3Player.PAUSE or not playing
+    ui = (song, folder, when, fill, paused, volume, artist, album)
+    if ui == _last_ui:
+        return
+    last, _last_ui = _last_ui, ui
+    if last is None or last[0] != song:
+        song_label.set_text(_ascii(song))
+    if last is None or last[6] != artist:
+        artist_label.set_text(_ascii(artist))
+    if last is None or last[7] != album:
+        album_label.set_text(_ascii(album))
+    if last is None or last[1] != folder:
+        folder_label.set_text(_ascii(folder))
+    if last is None or last[2] != when:
+        time_label.set_text(when)
+        time_box.invalidate()
+    if last is None or last[3] != fill:
+        bar_fill.set_width(fill)
+    if last is None or last[4] != paused:
+        play_label.set_text(lv.SYMBOL.PLAY if paused else lv.SYMBOL.PAUSE)
+        play_label.get_parent().invalidate()  # scaled label: see fnk0104n-lvgl-text
+    if last is None or last[5] != volume:
+        volume_label.set_text("AUX out" if AUX else "Vol %d" % volume)
+        volume_box.invalidate()
+
+
+_ui_timer = lv.timer_create(_refresh_ui, 100, None)
+task_handler = TaskHandler()
+
+print("MP3 player running. Tap BROWSE to pick a song from the SD card.")
