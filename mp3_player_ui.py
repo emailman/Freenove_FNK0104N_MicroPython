@@ -91,13 +91,16 @@ touch = st77922_touch.ST77922Touch(device=touch_device, reset_pin=48, int_pin=47
 #                  DAC BCK  <- GPIO46 (P3 pin 3)      DAC VIN <- 3V3 (P3 pin 1)
 #                  DAC LCK  <- GPIO45 (P3 pin 4)      DAC GND <- GND (P3 pin 2)
 #                  DAC DIN  <- GPIO43 (P2 pin 3, TXD0)
+#                  DAC SCK  <- GND (no master clock: the DAC makes its own)
+#              On the common purple PCM5102A board, solder the jumpers on the back: H3L (XSMT)
+#              middle pad to H (unmutes), H1L/H2L/H4L (FLT/DEMP/FMT) middle pad to L.
 #              The codec and amp stay off, and the volume buttons are hidden: turn the
 #              speaker's own volume down before the first test, since the DAC puts out full
 #              line level. GPIO43 is UART0's transmit pin, which this firmware only uses for a
 #              copy of the REPL output (the REPL itself is on the native USB port), so taking
 #              it over is harmless. GPIO44 (UART0 receive) is left alone: driving it would feed
 #              noise into the REPL as if it were typed.
-AUDIO_OUT = "speaker"
+AUDIO_OUT = "aux"
 
 I2S_ID = 0
 if AUDIO_OUT == "aux":
