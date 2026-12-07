@@ -115,7 +115,8 @@ def _paint(color):
             # refill: tx_color() swaps it
             _fill(_band, DISPLAY_WIDTH * BUFFER_ROWS, color)
             y2 = y + BUFFER_ROWS - 1
-            cmd = display._set_memory_location(0, y, DISPLAY_WIDTH - 1, y2)  # NOQA
+            cmd = display._set_memory_location(0, y,
+                                               DISPLAY_WIDTH - 1, y2)  # NOQA
             data_bus.tx_color(cmd, _band, 0, y, DISPLAY_WIDTH - 1, y2,
                               display._rotation, True)  # NOQA
     finally:
