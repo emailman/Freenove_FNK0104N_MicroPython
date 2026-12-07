@@ -4,7 +4,7 @@ Silent rainbow cycle for the Freenove FNK0104N's 3.5" display
 the plain-LVGL counterpart of rainbow_cycle_silent.py,
 which paints the screen directly.
 The whole screen shows one solid rainbow color
-(red, orange, yellow, green, cyan, blue, indigo, violet)
+(red, orange, yellow, green, blue, indigo, violet)
 for SECONDS_PER_STEP, then jumps to the next.
 After violet, it starts again at red.
 
@@ -35,11 +35,11 @@ BUFFER_ROWS = 40
 SECONDS_PER_STEP = 2.0  # how long each color lasts
 
 RAINBOW = (
+    0x000000,  # black
     0xFF0000,  # red
     0xFF7F00,  # orange
     0xFFFF00,  # yellow
     0x00FF00,  # green
-    0x00FFFF,  # cyan
     0x0000FF,  # blue
     0x4B0082,  # indigo
     0x8F00FF,  # violet
@@ -87,8 +87,9 @@ def _tick(_timer):
 
 
 def stop():
-    """Stops the color changes (the last color stays on screen),
-        run it from the REPL """
+    """Stops the color changes and set color to black,
+        run this function from the REPL """
+    _show(0)
     _timer.delete()
 
 
