@@ -61,7 +61,7 @@ def play(path=DEFAULT_MP3, volume=DEFAULT_VOLUME, loop=False):
 
     if _player is None:
         _player = Mp3Player(id=I2S_ID, sck_pin=I2S_BCK, ws_pin=I2S_WS, sd_pin=I2S_SD,
-                            ibuf=I2S_IBUF, root=SD_MOUNT)
+                            ibuf=I2S_IBUF, root=SD_MOUNT, downmix=True)
     _player.play(path, loop=loop)  # starts I2S, and so BCLK
     time.sleep_ms(50)  # let BCLK settle before the codec locks onto it
 

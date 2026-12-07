@@ -145,6 +145,7 @@ def play(path=DEFAULT_WAV, volume=DEFAULT_VOLUME, loop=False):
         ibuf=I2S_IBUF,
         root=SD_MOUNT,
     )
+    player.downmix = True  # mp3player: mix stereo L+R for the mono speaker (WavPlayer ignores it)
     # Start I2S -- and so BCLK actually toggling -- BEFORE configuring the codec, not after.
     # es8311.py's BCLK-as-clock-source mode needs a real clock present to lock onto; the
     # codec's power_on() has nothing to derive a clock from until this has run. See

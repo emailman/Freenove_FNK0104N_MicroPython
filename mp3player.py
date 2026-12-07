@@ -16,9 +16,33 @@
 #    mp.play("demo2.mp3")
 #
 # es8311.py's clock table is for 44100 Hz only, so other sample rates are refused.
+#
+# downmix=True is for the onboard speaker: the ES8311 has one DAC channel and plays only the
+# left I2S slot, so a stereo file would lose anything panned right. With downmix, each
+# stereo sample pair is replaced by its average (L+R)/2 in both slots. Leave it off for a
+# stereo DAC (the PCM5102A "aux" output).
 
+import micropython
 import mp3
 from machine import I2S
+
+
+@micropython.viper
+def _downmix(buf: ptr16, start: int, count: int):
+    """Replaces each L/R pair in buf[start:start+count] (int16 values) with (L+R)/2."""
+    i = start
+    end = start + count
+    while i < end:
+        a = buf[i]
+        b = buf[i + 1]
+        if a & 0x8000:
+            a -= 0x10000
+        if b & 0x8000:
+            b -= 0x10000
+        m = ((a + b) >> 1) & 0xFFFF
+        buf[i] = m
+        buf[i + 1] = m
+        i += 2
 
 _INBUF = 8192  # compressed input; must stay well above 2 * mp3.MAINBUF_SIZE
 FRAMES_PER_WRITE = 2
@@ -32,8 +56,9 @@ class Mp3Player:
     STOP = 4
 
     def __init__(self, id, sck_pin, ws_pin, sd_pin, ibuf, root="/",
-                 frames_per_write=FRAMES_PER_WRITE):
+                 frames_per_write=FRAMES_PER_WRITE, downmix=False):
         self.id = id
+        self.downmix = downmix
         self.sck_pin = sck_pin
         self.ws_pin = ws_pin
         self.sd_pin = sd_pin
@@ -105,6 +130,8 @@ class Mp3Player:
             if got == 0:
                 break
             n += got
+        if self.downmix and self.channels == 2:
+            _downmix(self.pcm, 0, n >> 1)
         return n
 
     def _decode(self, out=0):
@@ -183,6 +210,8 @@ class Mp3Player:
             self.f.close()
             raise ValueError("%s: %d Hz; es8311.py only supports 44100 Hz"
                              % (mp3_file, self.sample_rate))
+        if self.downmix and self.channels == 2:
+            _downmix(self.pcm, 0, n >> 1)
 
         self.audio_out = I2S(
             self.id,

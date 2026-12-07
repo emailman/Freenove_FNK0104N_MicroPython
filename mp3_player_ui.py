@@ -145,7 +145,8 @@ class _Player(Mp3Player):
 
 gc.collect()
 player = _Player(id=I2S_ID, sck_pin=I2S_BCK, ws_pin=I2S_WS, sd_pin=I2S_SD,
-                 ibuf=I2S_IBUF, root="/", frames_per_write=FRAMES_PER_WRITE)
+                 ibuf=I2S_IBUF, root="/", frames_per_write=FRAMES_PER_WRITE,
+                 downmix=not AUX)  # the onboard speaker is mono: mix L+R
 
 
 def _mount_sd():
