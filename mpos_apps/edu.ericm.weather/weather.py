@@ -9,7 +9,7 @@ tapped; a reading less than 10 minutes old is reused when the app reopens.
 
 Layout (480x320 landscape, below the top bar): place name and update time, a
 current-conditions panel (temperature, description, feels like, humidity, wind,
-wind gusts, today's high/low), and five forecast cards (today plus the next four days) with
+wind gusts, today's high/low, today's sunrise/sunset), and five forecast cards (today plus the next four days) with
 a small icon built from plain lv.obj shapes, high/low and chance of rain.
 """
 import time
@@ -22,7 +22,7 @@ URL = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
        "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
        "weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
        "&daily=weather_code,temperature_2m_max,temperature_2m_min,"
-       "precipitation_probability_max"
+       "precipitation_probability_max,sunrise,sunset"
        "&temperature_unit=fahrenheit&wind_speed_unit=mph"
        "&timezone=auto&forecast_days=5")
 
@@ -80,6 +80,12 @@ def weekday(date):
 
 def compass(deg):
     return _COMPASS[int((deg % 360) / 22.5 + 0.5) % 16]
+
+
+def clock12(stamp):
+    """'YYYY-MM-DDTHH:MM' (local time) -> '7:52 AM'."""
+    h, m = int(stamp[11:13]), int(stamp[14:16])
+    return "%d:%02d %s" % (h % 12 or 12, m, "AM" if h < 12 else "PM")
 
 
 def deg(value):
@@ -161,9 +167,12 @@ class Weather(Activity):
         # stale fragments on screen; font 28 is compiled into the MPOS image)
         self.icon_now = self._icon_box(now, 14, 16)
         self.temp = self._label(now, 76, 12, lv.font_montserrat_28, TEXT)
-        self.desc = self._label(now, 14, 66, lv.font_montserrat_20, TEXT)
+        self.desc = self._label(now, 14, 56, lv.font_montserrat_20, TEXT)
         self.desc.set_width(240)
         self.desc.set_long_mode(lv.label.LONG_MODE.DOTS)
+        self.sun = self._label(now, 14, 94, lv.font_montserrat_14, SUN)
+        self.sun.set_width(250)
+        self.sun.set_long_mode(lv.label.LONG_MODE.DOTS)
         self.details = self._label(now, 272, 6, lv.font_montserrat_16, TEXT)
         self.details.set_style_text_line_space(2, 0)
         self.temp.set_text("--°")
@@ -311,6 +320,10 @@ class Weather(Activity):
                 round(current["wind_gusts_10m"]),
                 deg(daily["temperature_2m_max"][0]),
                 deg(daily["temperature_2m_min"][0])))
+
+        rise, sset = daily.get("sunrise") or [], daily.get("sunset") or []
+        self.sun.set_text("Sunrise %s   Sunset %s" % (clock12(rise[0]), clock12(sset[0]))
+                          if rise and sset else "")
 
         pops = daily.get("precipitation_probability_max") or []
         for i, (day, icon, hi, lo, pop) in enumerate(self.cards):
