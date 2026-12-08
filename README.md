@@ -83,7 +83,7 @@ on stock MicroPython too.
 | `mp3player.py` | Non-blocking MP3 player with the same interface as `wavplayer.py`, decoding on the board with the firmware's `mp3` module (Helix). Skips ID3v2 tags; 44.1 kHz only (the rate `es8311.py` is set up for), mono or stereo. `downmix=True` averages a stereo file's left and right channels into both, for the mono onboard speaker (the ES8311 plays only the left channel); 0.46 ms per frame. `mp3_player.py`, `music_player.py` and `mp3_player_ui.py` in speaker mode turn it on. Decodes two frames per I2S callback (see its header comment). A 320 kbps stereo file uses ~63% of one core; `demo2.mp3` played through in real time with clean sound. Needs the MP3 firmware (see **Firmware**). Confirmed working on hardware 2026-12-02. |
 | `id3.py` | Reads title, performer, album and length from an MP3's ID3 tags (`read_tags(path)`): ID3v2.2/2.3/2.4, with ID3v1 filling in what's missing. Skips frames it doesn't need with `seek()`, so large album art costs nothing (~10 ms per file). Runs on the board or the PC. Used by `mp3_player_ui.py`. |
 | `firmware_mods/` | C modules this project adds to the firmware build: `mp3/` is the `mp3` module's MicroPython wrapper around the Helix MP3 decoder. Its README has the steps to add it to the WSL build clone. |
-| `mp3_to_wav.py` | **PC-side tool**, not a board script. Converts an MP3 to a 16-bit PCM WAV using `miniaudio`. Still useful for MicroPythonOS, the old firmware image, MP3s that aren't 44.1 kHz, or to save CPU time while audio plays alongside a busy UI; run with the project's `.venv`. |
+| `mp3_to_wav.py` | **PC-side tool**, not a board script. Converts an MP3 to a 16-bit PCM WAV using `miniaudio`. Still useful for MicroPythonOS, MP3s that aren't 44.1 kHz, or to save CPU time while audio plays alongside a busy UI; run with the project's `.venv`. |
 | `jpg_to_rgb565.py` | **PC-side tool**, not a board script. Converts images to raw RGB565 files scaled to 480x320 and pre-rotated for landscape, for `seasons_fade.py`. Uses Pillow; run with the project's `.venv`. |
 | `demo1.mp3` / `demo1.wav` | Sample track. The `.wav` was produced by `mp3_to_wav.py`; copy either one to the SD card. |
 | `screenshot.jpg` | Photo of `hello_world_display.py` running on the board. |
@@ -99,7 +99,6 @@ on stock MicroPython too.
 | `led_blink.py` | Blinks an **external** LED on GPIO 45 (the board has no plain onboard LED; see **External LED on GPIO 45**). No firmware/display dependency. |
 | `rgb_led_blink_fnk0104n.py` | Cycles the onboard WS2812 RGB LED (GPIO 40) through red/green/blue. No firmware/display dependency. |
 | `firmware/lvgl_micropy_mp3_2026-12-02.bin` | The custom-built firmware binary, with the `mp3` module (see below). |
-| `firmware/lvgl_micropy_ESP32_GENERIC_S3-SPIRAM_OCT-8.bin` | The previous firmware binary (2026-09-03), without the `mp3` module. |
 
 None of these scripts auto-run on boot — there's no `main.py`/`boot.py`. Run them manually
 from the REPL (`import hello_world_display`, etc.).
@@ -278,8 +277,7 @@ frozen copies.
 ## Known limitations
 
 - **MP3 playback needs the 2026-12-02 firmware and 44.1 kHz files.** The `mp3` module is only
-  in `firmware/lvgl_micropy_mp3_2026-12-02.bin`; MicroPythonOS and the older image don't have
-  it. `es8311.py` only has clock settings for 44.1 kHz, so `mp3player.py` refuses other rates
+  in `firmware/lvgl_micropy_mp3_2026-12-02.bin`; MicroPythonOS doesn't have it. `es8311.py` only has clock settings for 44.1 kHz, so `mp3player.py` refuses other rates
   (convert those with `mp3_to_wav.py`). Decoding a 320 kbps stereo file uses ~63% of one core,
   so expect a busy LVGL screen and MP3 playback together to be slower than with WAV.
 - **WAV playback on MicroPythonOS skips during background HTTPS requests.** MPOS's audio path
