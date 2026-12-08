@@ -9,7 +9,7 @@ tapped; a reading less than 10 minutes old is reused when the app reopens.
 
 Layout (480x320 landscape, below the top bar): place name and update time, a
 current-conditions panel (temperature, description, feels like, humidity, wind,
-today's high/low), and five forecast cards (today plus the next four days) with
+wind gusts, today's high/low), and five forecast cards (today plus the next four days) with
 a small icon built from plain lv.obj shapes, high/low and chance of rain.
 """
 import time
@@ -20,7 +20,7 @@ from mpos import Activity, DownloadManager, SharedPreferences, TaskManager
 PREFS = "edu.ericm.weatherzip"
 URL = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
        "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
-       "weather_code,wind_speed_10m,wind_direction_10m"
+       "weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m"
        "&daily=weather_code,temperature_2m_max,temperature_2m_min,"
        "precipitation_probability_max"
        "&temperature_unit=fahrenheit&wind_speed_unit=mph"
@@ -165,7 +165,7 @@ class Weather(Activity):
         self.desc.set_width(240)
         self.desc.set_long_mode(lv.label.LONG_MODE.DOTS)
         self.details = self._label(now, 272, 6, lv.font_montserrat_16, TEXT)
-        self.details.set_style_text_line_space(4, 0)
+        self.details.set_style_text_line_space(2, 0)
         self.temp.set_text("--°")
 
         # forecast cards
@@ -303,11 +303,12 @@ class Weather(Activity):
         self.desc.set_text(text)
         draw_icon(self.icon_now, kind)
         self.details.set_text(
-            "Feels like %s\nHumidity %d%%\nWind %s %d mph\nHigh %s   Low %s" % (
+            "Feels like %s\nHumidity %d%%\nWind %s %d mph\nGusts %d mph\nHigh %s   Low %s" % (
                 deg(current["apparent_temperature"]),
                 round(current["relative_humidity_2m"]),
                 compass(current["wind_direction_10m"]),
                 round(current["wind_speed_10m"]),
+                round(current["wind_gusts_10m"]),
                 deg(daily["temperature_2m_max"][0]),
                 deg(daily["temperature_2m_min"][0])))
 
