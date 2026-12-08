@@ -200,7 +200,7 @@ _user_stopped = True
 _last_calls = 0
 _last_progress = 0
 _message = ""  # error/status text shown instead of the song info
-_track_seconds = 0  # from the ID3 TLEN tag, else estimated from file size and bitrate
+_track_seconds = 0  # ID3 TLEN tag, else Xing/VBRI frame count, else size / bitrate
 _tags = {}  # the current song's ID3 title/artist/album (see id3.py)
 
 
@@ -237,6 +237,8 @@ def _start(index):
     _last_progress = time.ticks_ms()
     if "length_ms" in _tags:
         _track_seconds = _tags["length_ms"] // 1000
+    elif player.vbr_frames:  # exact: Xing/Info/VBRI frame count (1152 samples per frame)
+        _track_seconds = player.vbr_frames * 1152 // player.sample_rate
     else:
         try:
             size = os.stat(path)[6] - player.audio_start

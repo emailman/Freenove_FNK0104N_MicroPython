@@ -71,6 +71,7 @@ class Mp3Player:
         self.sample_rate = None
         self.channels = None
         self.bitrate = None
+        self.vbr_frames = 0  # frame count from a Xing/Info/VBRI header, 0 if none
         self.frames = 0
         self.errors = 0  # frames that failed to decode and were skipped
         self.nflush = 0
@@ -117,6 +118,27 @@ class Mp3Player:
         if len(hdr) == 10 and hdr[:3] == b"ID3":
             size = (hdr[6] << 21) | (hdr[7] << 14) | (hdr[8] << 7) | hdr[9]
             return 10 + size + (10 if hdr[5] & 0x10 else 0)  # + footer
+        return 0
+
+    def _vbr_frames(self):
+        """Returns the frame count from a Xing/Info or VBRI header in the first frame at
+        self.audio_start, or 0 if there is none. A VBR file's first frame is often this
+        header frame at a low bitrate (56 kbps on some), so file size / first-frame bitrate
+        can overestimate the length several times over; the frame count is exact."""
+        self.f.seek(self.audio_start)
+        b = self.f.read(200)
+        if len(b) < 160 or b[0] != 0xFF or (b[1] & 0xE0) != 0xE0:
+            return 0
+        mpeg1 = (b[1] >> 3) & 3 == 3
+        mono = (b[3] >> 6) == 3
+        side = (17 if mono else 32) if mpeg1 else (9 if mono else 17)
+        x = 4 + side
+        if b[x:x + 4] in (b"Xing", b"Info"):
+            flags = int.from_bytes(b[x + 4:x + 8], "big")
+            if flags & 1:
+                return int.from_bytes(b[x + 8:x + 12], "big")
+        elif b[36:40] == b"VBRI":
+            return int.from_bytes(b[50:54], "big")
         return 0
 
     def _decode_many(self):
@@ -200,6 +222,7 @@ class Mp3Player:
         self.loop = loop
         self.frames = self.errors = 0
         self.audio_start = self._skip_id3()
+        self.vbr_frames = self._vbr_frames()
         self._rewind()
         n = self._decode()  # the first frame gives the stream's format
         if n == 0:
