@@ -1,9 +1,12 @@
-"""Minimal MicroPythonOS app for the FNK0104N, meant to be copied as a starting point.
-
-Shows the pieces most apps need: building the screen in onCreate, handling a touch
-event, and an lv.timer that only runs while the app is in the foreground (started in
-onResume, deleted in onPause).
 """
+Minimal MicroPythonOS app for the FNK0104N,
+meant to be copied as a starting point.
+
+Shows the pieces most apps need: building the screen in onCreate,
+handling a touch event, and an lv.timer that only runs while the app
+is in the foreground (started in onResume, deleted in onPause).
+"""
+
 import time
 
 import lvgl as lv
