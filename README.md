@@ -273,6 +273,15 @@ holds the GIL while it waits, which froze the UI and USB, so the thread sleeps u
 before each frame is due. It keeps up at ~21 frames/s. Quiet-room floor: about -58 dBFS. Touch
 can't be switched off under MPOS, and its I2C polling adds faint clicks to the mic.
 
+`edu.ericm.spectrum` (Spectrum) is `spectrum_analyzer.py` as an MPOS app, in landscape: 32
+log-spaced bars from 86 Hz to 16 kHz with peak-hold caps, on the same -20 to -80 dB scale, plus
+the frequency of the loudest FFT bin. It captures the mic the same way as dB Meter and runs
+the same viper FFT 10 times a second. The bars bypass LVGL: each tick, viper redraws only the
+rows that changed, straight into `ST77922Landscape`'s staging buffer (logical (x, y) is physical
+(y, 479 - x)), and sends that window, rounded out to 8 px columns, with `tx_color()`. It
+measured ~9.7 UI ticks/s with capture at the full 21.5 frames/s. While MPOS's drawer is open
+the bars aren't drawn, and they are redrawn in full once it closes.
+
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
