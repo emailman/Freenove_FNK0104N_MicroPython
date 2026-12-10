@@ -263,6 +263,16 @@ change `AXIS_X`/`AXIS_Y` in `imu1.py`. Physics runs on one 30 ms `lv.timer`, wit
 at most 3 px and circle-against-rectangle wall collisions. Only the ball moves, so plain LVGL
 objects are fast enough.
 
+`edu.ericm.soundmeter` (dB Meter) is `sound_meter.py` as an MPOS app, in landscape: the
+onboard mic's level in dBFS as a ~10 s sweeping history chart plus a VU bar with peak hold.
+`AudioManager.recorder()` only writes WAV files, so the app opens I2S(0) RX itself (after
+`AudioManager.stop()` and `WAVStream.release_warm()` free it from playback) and drives the
+board file's codec. Under MPOS, `sound_meter.py`'s IRQ-driven reads lost about two callbacks
+a second (~7.6 of 21.5 frames/s), so a thread reads the mic instead. A blocking `readinto()`
+holds the GIL while it waits, which froze the UI and USB, so the thread sleeps until just
+before each frame is due. It keeps up at ~21 frames/s. Quiet-room floor: about -58 dBFS. Touch
+can't be switched off under MPOS, and its I2C polling adds faint clicks to the mic.
+
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
