@@ -5,6 +5,7 @@ meant to be copied as a starting point.
 Shows the pieces most apps need: building the screen in onCreate,
 handling a touch event, and an lv.timer that only runs while the app
 is in the foreground (started in onResume, deleted in onPause).
+onStop and onDestroy are included to show where they fit.
 """
 
 import time
@@ -30,6 +31,7 @@ class Template(Activity):
         button.set_size(160, 60)
         button.center()
         button.add_event_cb(self._on_tap, lv.EVENT.CLICKED, None)
+
         button_label = lv.label(button)
         button_label.set_text('Tap me')
         button_label.center()
@@ -54,6 +56,20 @@ class Template(Activity):
         if self.timer is not None:
             self.timer.delete()
             self.timer = None
+
+    def onStop(self, screen):
+        # Always runs right after onPause, both when another activity covers this one
+        # and when this one closes. Coming back only calls onResume, never onStart, so
+        # anything that must restart belongs in onResume/onPause, not here.
+        super().onStop(screen)
+
+    def onDestroy(self, screen):
+        # Runs once, when the app closes for good. MPOS then cleans and deletes the
+        # screen, so drop references to its widgets. Release here whatever lives as
+        # long as the app does (opened in onCreate), not what onResume starts.
+        super().onDestroy(screen)
+        self.count_label = None
+        self.uptime_label = None
 
     def _on_tap(self, event):
         self.taps += 1
