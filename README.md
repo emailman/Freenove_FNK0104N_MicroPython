@@ -299,6 +299,17 @@ on the test card was ~10 dB quieter than the rest. Speaker only: the PCM5102A AU
 `mp3_player_ui.py` isn't supported. Like any MPOS audio, a song can skip once during a
 background HTTPS request (see Known limitations).
 
+`edu.ericm.flights` (Flights) is `flight_tracker.py` as an MPOS app, in landscape: the same
+radar map of the aircraft around an airport from adsb.lol (no API key), with altitude colors,
+each plane drawn as an arrowhead rotated to its track (`lv.image.set_rotation`; a dot if it
+reports no track), position trails, tap-for-details and routes, the airport keyboard and the 5-250 nm radius. The
+map is 288 px square under MPOS's top bar, and the airport and radius are saved in the
+`edu.ericm.flights` preferences. It uses MPOS's WiFi and keeps `flight_tracker.py`'s own
+HTTP/1.1 `http_get()` (adsb.lol rejects HTTP/1.0) on a `_thread`. It polls every 10 s, only
+while the app is open, and waits 60 s after a 429 (rate limited). The app folder carries copies
+of `airlines.py` and `airports.txt` (489 KB); the airport list is only read when you type a new
+code.
+
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
