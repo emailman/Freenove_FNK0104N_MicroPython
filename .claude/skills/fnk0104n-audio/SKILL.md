@@ -1,6 +1,6 @@
 ---
 name: fnk0104n-audio
-description: FNK0104N audio gotchas, measured on hardware - ES8311 codec, I2S playback/recording, on-device MP3 decoding (mp3 module, mp3player.py), mic, speaker amp, machine.SDCard, WiFi with the mic. Load before writing or debugging any code that uses audio or the SD card.
+description: FNK0104N audio gotchas, measured on hardware - ES8311 codec, I2S playback/recording, on-device MP3 decoding (mp3 module, mp3player.py), MPOS playback (right channel lost, 6 dB volume steps, levelling quiet albums), mic, speaker amp, machine.SDCard, WiFi with the mic. Load before writing or debugging any code that uses audio or the SD card.
 ---
 
 # FNK0104N audio and SD card
@@ -192,3 +192,45 @@ image don't have it. `mp3player.py` is a WavPlayer-compatible player on top of i
   art can contain false syncs). `demo2.mp3` has a 378 KB tag.
 - **Flashing that image erases the board's filesystem** (`--erase-all`), so copy the loose
   `.py` files back afterwards.
+
+
+## MPOS playback: mono speaker, software volume, quiet albums (`edu.ericm.mp3player`)
+
+Found 2026-12-10 while porting the MP3 player to MicroPythonOS 0.23.0. See
+`mpos_apps/edu.ericm.mp3player/downmix.py`.
+
+- **MPOS's players lose the right channel on this board.** The ES8311 plays only the left I2S
+  slot, and MPOS's `WAVStream`/`MP3Stream` send stereo as is, with no downmix option. A
+  left-tone/right-tone WAV played only the left tone (checked by ear). The fix in `downmix.py`
+  subclasses the stream: `_open_or_reuse_i2s()` opens mono I2S and wraps the I2S object in a
+  writer that averages L+R in viper. `_teardown_i2s()` puts the real object back first, so
+  MPOS's warm-output reuse still works.
+- **MPOS's software volume is a right shift, so it has only 6 dB steps.**
+  `WAVStream._VOLUME_TO_SHIFT` maps 100 to shift 0, 50-99 to shift 1 (all the same -6 dB),
+  25-49 to shift 2, and so on; `MP3Stream` passes the shift to `mp3dec`'s `decode_into()`. The
+  user reported the volume buttons "had very little effect". The shift also can't make a file
+  louder than it was mastered. The board's `on_open` hook holds the codec at 0 dB
+  (`CODEC_VOLUME = 75` in `mpos/board/freenove_fnk0104n.py`), so all volume is software.
+- **Fix: run the base stream at volume 100 and multiply in the writer.** A Q12 fixed-point
+  gain (`(sample * gain) >> 12`, clipped to int16) in the same viper loop as the downmix:
+  0.4 dB per volume step (100 = 0 dB, 50 = -20 dB), times a per-track gain. Override
+  `set_volume()` so it changes the writer's gain while playing. Cost: none measurable; a
+  320 kbps stereo track still played at speed 1.000. Mono files need the writer too, for the
+  gain.
+- **Some albums are mastered ~10 dB quieter. Level them from their tags.** "Dirdy Birdies Jug
+  Band, The / Endangered Species" measured -24.5 dBFS RMS against -12 to -18 for the other
+  albums on the card. It is near-mono, so it was not L+R phase cancellation. Windows Media
+  Player writes ID3v2 `PRIV` frames `PeakValue` and `AverageLevel` (owner string, a null, then
+  a 4-byte little-endian int on the 16-bit sample scale). `AverageLevel` matched the RMS
+  measured on the decoded audio (1915 vs 1951, 5755 vs 5850). The app boosts quiet tracks
+  toward RMS 5000: never past 32767/PeakValue, never more than x4, and loud tracks are never
+  cut, so volume 100 stays as loud as before. It also reads ReplayGain `TXXX`
+  `replaygain_track_gain`/`_peak`, untested because no file on the card has them. The user
+  confirmed by ear that the levels sound even. Reading the tags for all 333 files on the card
+  took 4.8 s (~14 ms per file).
+- **To measure a file's level on the board,** decode a few seconds with
+  `mp3dec.Decoder().decode_into(data, out, 0)` and sum squares in viper. Shift each square
+  right (by 18) before adding it: 32-bit sums of loud music overflow within seconds, which first
+  showed up as nonsense like a loud track at -110 dB.
+- **MPOS's MP3 seek is slow:** it walks frame headers from the file start in Python; seeking to
+  248 s took ~30 s.
