@@ -282,6 +282,23 @@ rows that changed, straight into `ST77922Landscape`'s staging buffer (logical (x
 measured ~9.7 UI ticks/s with capture at the full 21.5 frames/s. While MPOS's drawer is open
 the bars aren't drawn, and they are redrawn in full once it closes.
 
+`edu.ericm.mp3player` (MP3 Player) is `mp3_player_ui.py` as an MPOS app, in landscape: a
+browser for the SD card's folders, the picked song's folder as the playlist, previous /
+play-pause / stop / next, volume, auto-advance, and the title, performer and album from the ID3
+tags (`id3.py`, copied into the app). It needs no firmware change: the MPOS image already has
+the minimp3 `mp3dec` module, and the app plays through MPOS's own `MP3Stream`, which keeps
+up with 320 kbps stereo. MPOS's player sends stereo to the speaker, but the ES8311 plays only
+the left I2S slot, so anything panned right was lost (checked by ear with a left-tone /
+right-tone test file). The app's `downmix.py` builds the stream with the output opened as mono
+I2S and averages each left/right pair. It also does the volume itself: MPOS's software volume
+is a bit shift with 6 dB steps (50 to 99 all sound the same), so `downmix.py` multiplies by a
+gain instead, 0.4 dB per volume step. That gain also levels quiet tracks: the app reads the
+loudness tags Windows Media Player writes (PRIV PeakValue / AverageLevel) or ReplayGain tags,
+and boosts a quiet track (up to +12 dB, never past its peak; loud tracks aren't cut). One album
+on the test card was ~10 dB quieter than the rest. Speaker only: the PCM5102A AUX output of
+`mp3_player_ui.py` isn't supported. Like any MPOS audio, a song can skip once during a
+background HTTPS request (see Known limitations).
+
 Install or update an app with Windows `mpremote` (wait until MPOS has finished booting):
 
 ```
