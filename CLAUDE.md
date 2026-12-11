@@ -130,6 +130,21 @@ big writes across ticks) are in the `fnk0104n-render-cost` skill: load it before
 animated, direct-draw, or combined audio+UI script. Audio-only gotchas are in the
 `fnk0104n-audio` skill.
 
+## Audio under MicroPythonOS (MPOS)
+
+MPOS's own players (`AudioManager.player()`, `WAVStream`/`MP3Stream`) are wrong for this board
+in two ways, both found with `mpos_apps/edu.ericm.mp3player` (2026-12-10):
+
+- **They lose the right channel.** The ES8311 plays only the left I2S slot, and MPOS sends
+  stereo as is. Play stereo through that app's `downmix.py`, which opens mono I2S and averages
+  L+R.
+- **Their volume has only 6 dB steps.** It is a right shift (`_VOLUME_TO_SHIFT`), so 50-99 all
+  sound the same, and it can't raise a quiet file. The codec is held at 0 dB, so all volume is
+  software. `downmix.py` runs the stream at volume 100 and applies its own gain instead
+  (0.4 dB per step, plus a per-track boost from loudness tags for quiet albums).
+
+Details, measurements and the tag formats are in the `fnk0104n-audio` skill.
+
 ## HTTPS on the board
 
 MicroPython's `requests` sends HTTP/1.0, which some APIs refuse, and one TLS request blocks for
