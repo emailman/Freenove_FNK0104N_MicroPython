@@ -327,6 +327,16 @@ frozen copies.
   To avoid it, start long playback a few minutes after boot. Don't raise the I2S `ibuf` to
   cover the gap: it comes out of the small internal DMA memory pool, and a 128 KiB buffer froze
   the board.
+- **MicroPythonOS's own audio players drop the right channel and have coarse volume.** The
+  ES8311 plays only the left I2S slot, and MPOS sends stereo unchanged, so anything panned right
+  is lost (checked by ear with a left-tone / right-tone file). MPOS's volume is a bit shift, so
+  it moves in 6 dB steps: every setting from 50 to 99 is the same -6 dB, and it can't make a
+  quiet recording louder. The codec itself stays at 0 dB, so there's no hardware volume to fall
+  back on. An app that plays music should use the MP3 Player app's `downmix.py`
+  (`mpos_apps/edu.ericm.mp3player/`): it mixes left and right into mono and applies its own
+  volume in 0.4 dB steps, plus an optional per-track boost. The MP3 Player uses the boost to
+  level quiet albums from their loudness tags; one album on the test card was ~10 dB quieter
+  than the rest (2026-12-10).
 - **Hardware (MADCTL) rotation is not implemented**, and LVGL's own software-rotation path is
   compiled out of this firmware build (`LV_DRAW_TRANSFORM_USE_MATRIX=0`) -- see
   `st77922.py`'s `ST77922Landscape` class docstring for how both were ruled out by reading the
