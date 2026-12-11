@@ -150,6 +150,8 @@ Details, measurements and the tag formats are in the `fnk0104n-audio` skill.
 MicroPython's `requests` sends HTTP/1.0, which some APIs refuse, and one TLS request blocks for
 seconds. The workarounds (`flight_tracker.py`'s own `http_get()`, running requests on a
 `_thread`) are in the `fnk0104n-https` skill: load it before writing code that calls a web API.
+The MPOS Flights app (`mpos_apps/edu.ericm.flights`) uses the same `http_get()` and thread, with
+MPOS's own WiFi; the MPOS-specific points are in that skill too.
 
 ## Don't keep printing after `mpremote run` exits
 
@@ -177,6 +179,16 @@ If a new `lv.SOMETHING` attribute error comes up, don't guess — grep the WSL
 `lvgl_micropython` clone's generated
 `lib/micropython/ports/esp32/build-ESP32_GENERIC_S3-SPIRAM_OCT/lv_mp.c` for the exact QSTR
 registration to find where it actually lives.
+
+**Rotated markers without `lv.line`.** `lv.line` crashed the board on the old
+`lvgl_micropython` build (found with `flight_tracker.py`). The MPOS Flights app draws each
+plane as an arrowhead that points along its track instead: one small ARGB8888 image per color,
+built in Python as a `bytearray` (bytes in B, G, R, A order) and wrapped in
+`lv.image_dsc_t({"header": {"magic": lv.IMAGE_HEADER_MAGIC, "w", "h", "stride": w * 4, "cf":
+lv.COLOR_FORMAT.ARGB8888}, "data_size", "data"})`. Each `lv.image` gets `set_pivot(w // 2,
+h // 2)` and `set_rotation(degrees * 10)`, which is clockwise, so a north-up image takes the
+compass track directly. Keep the `bytearray` referenced (the descriptor doesn't own it). Confirmed
+on screen under MPOS, 2026-12-11; not tried on the old build.
 
 ## Text sizing and fonts
 
