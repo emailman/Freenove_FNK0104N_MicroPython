@@ -23,6 +23,14 @@ description: FNK0104N HTTPS and web-API gotchas - MicroPython requests sends HTT
   are "dynamic", depending on server load, and that a key will be required later, earned by
   feeding ADS-B data. Polling every 10 s (with at least 1.5 s between any two requests) has
   never been refused. The Flights app shows "Rate limited" on a 429 and waits 60 s.
+- **Time the next poll from when the result arrived**, not from when the fetch started:
+  the LVGL timer sets `_last_fetch` (`self.last_fetch` in the MPOS app) when it picks up a
+  result. Otherwise a slow fetch (8-11 s) means the next one starts almost at once. Both apps'
+  status line counts down to that poll ("next update in Ns", 2026-12-12) from the same
+  timestamp: `POLL_S * 1000 - ticks_diff(now, _last_fetch)` (or `self.poll_ms`), rounded up
+  with `(left + 999) // 1000` and clamped at 0. Because it uses the scheduler's own timestamp,
+  it reaches 0 just as "Updating..." appears. Keep the two on the same timestamp if either
+  changes.
 
 ## In an MPOS app (`mpos_apps/edu.ericm.flights/flights.py`, 2026-12-11)
 
