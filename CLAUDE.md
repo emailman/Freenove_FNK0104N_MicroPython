@@ -153,6 +153,12 @@ seconds. The workarounds (`flight_tracker.py`'s own `http_get()`, running reques
 The MPOS Flights app (`mpos_apps/edu.ericm.flights`) uses the same `http_get()` and thread, with
 MPOS's own WiFi; the MPOS-specific points are in that skill too.
 
+Both time the next poll from when the last result *arrived*, not from when the fetch started
+(a fetch can take 8-11 s, which would otherwise start the next one at once). Their status line
+counts down to that poll ("next update in Ns", rounded up) from the same timestamp
+(`_last_fetch` / `self.last_fetch`), so it reaches 0 just as "Updating..." appears. Keep the
+countdown and the scheduler on the same timestamp if either changes.
+
 ## Don't keep printing after `mpremote run` exits
 
 Once `mpremote run` (or `exec`) returns, nothing reads the board's USB serial output, but
