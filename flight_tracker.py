@@ -436,7 +436,9 @@ def _update_status():
     elif _error:
         lines.append(_error)
     elif _last_ok is not None:
-        lines.append("updated %ds ago" % (time.ticks_diff(time.ticks_ms(), _last_ok) // 1000))
+        # Count down to the next poll, which _tick times from _last_fetch.
+        left = POLL_S * 1000 - time.ticks_diff(time.ticks_ms(), _last_fetch)
+        lines.append("next update in %ds" % max(0, (left + 999) // 1000))
     _set_status("\n".join(lines))
 
 
