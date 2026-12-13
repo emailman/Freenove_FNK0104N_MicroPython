@@ -2,12 +2,13 @@
 Silent rainbow cycle for the Freenove FNK0104N's 3.5" display
 (ST77922, 320x480, QSPI): a simplified rainbow_cycle.py without the tone.
 The whole screen shows one solid rainbow color (red, orange, yellow, green,
-blue, indigo, violet) for SECONDS_PER_STEP, then jumps to the
-next. After violet, it starts again at red.
+blue, indigo, violet) for SECONDS_PER_STEP, then jumps to the next.
+After violet, it starts again at red.
 
-The screen is painted directly, as 12 full-width 320x40 bands in native RGB565,
-refilled before every send (tx_color() byte-swaps the buffer in place).
-With no tone to starve, each color change sends all 12 bands in one timer tick.
+The screen is painted directly, as 12 full-width 320x40 bands
+in native RGB565, refilled before every send
+(tx_color() byte-swaps the buffer in place).
+Each color change sends all 12 bands in one timer tick.
 
 Runs from an LVGL timer, so the REPL stays free.
 Call stop() from the REPL to stop the colors.
@@ -67,7 +68,7 @@ display = st77922.ST77922(
     backlight_pin=41,
     backlight_on_state=st77922.STATE_HIGH,
     color_space=lv.COLOR_FORMAT.RGB565,
-# matches Freenove's documented LV_COLOR_16_SWAP=1 for this panel
+    # matches Freenove's documented LV_COLOR_16_SWAP=1
     rgb565_byte_swap=True,
 )
 display.init()
@@ -76,8 +77,20 @@ display.set_backlight(100)
 
 # Our own band buffer, separate from LVGL's frame buffer.
 _band = data_bus.allocate_framebuffer(
-    DISPLAY_WIDTH * BUFFER_ROWS * 2, lcd_bus.MEMORY_SPIRAM | lcd_bus.MEMORY_DMA
+    DISPLAY_WIDTH * BUFFER_ROWS * 2,
+    lcd_bus.MEMORY_SPIRAM | lcd_bus.MEMORY_DMA
 )
+
+_start = time.ticks_ms()
+_shown_step = -1
+
+
+def _rgb565(c):
+    """0xRRGGBB as native RGB565 (no byte swap -- the bus does that)."""
+    return ((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F)
+
+
+_COLORS = [_rgb565(c) for c in RAINBOW]
 
 
 @micropython.viper
@@ -93,17 +106,9 @@ def _fill(buf, n: int, color: int):
         i += 1
 
 
-def _rgb565(c):
-    """0xRRGGBB as native RGB565 (no byte swap -- the bus does that)."""
-    return ((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F)
-
-
-_COLORS = [_rgb565(c) for c in RAINBOW]
-
-
 def _paint(color):
-    """Paints the whole screen one color, band by band, synchronously.
-
+    """
+    Paints the whole screen one color, band by band, synchronously.
     Safe to do from an LVGL timer:
     LVGL has waited for its own last flush before timers run.
     """
@@ -115,16 +120,14 @@ def _paint(color):
             # refill: tx_color() swaps it
             _fill(_band, DISPLAY_WIDTH * BUFFER_ROWS, color)
             y2 = y + BUFFER_ROWS - 1
-            cmd = display._set_memory_location(0, y,
-                                               DISPLAY_WIDTH - 1, y2)  # NOQA
-            data_bus.tx_color(cmd, _band, 0, y, DISPLAY_WIDTH - 1, y2,
-                              display._rotation, True)  # NOQA
+            cmd = (
+                display._set_memory_location(0, y,  # NOQA
+                                               DISPLAY_WIDTH - 1,
+                                             y2))
+            data_bus.tx_color(cmd, _band, 0, y, DISPLAY_WIDTH - 1,
+                              y2, display._rotation, True)  # NOQA
     finally:
-        data_bus.register_callback(display._flush_ready_cb)  # NOQA
-
-
-_start = time.ticks_ms()
-_shown_step = -1
+        data_bus.register_callback(display._flush_ready_cb) # NOQA
 
 
 def _tick(_timer):

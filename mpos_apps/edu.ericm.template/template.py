@@ -9,7 +9,6 @@ onStop and onDestroy are included to show where they fit.
 """
 
 import time
-
 import lvgl as lv
 from mpos import Activity
 
@@ -58,15 +57,17 @@ class Template(Activity):
             self.timer = None
 
     def onStop(self, screen):
-        # Always runs right after onPause, both when another activity covers this one
-        # and when this one closes. Coming back only calls onResume, never onStart, so
+        # Always runs right after onPause, both when another activity
+        # covers this one and when this one closes.
+        # Coming back only calls onResume, never onStart, so
         # anything that must restart belongs in onResume/onPause, not here.
         super().onStop(screen)
 
     def onDestroy(self, screen):
-        # Runs once, when the app closes for good. MPOS then cleans and deletes the
-        # screen, so drop references to its widgets. Release here whatever lives as
-        # long as the app does (opened in onCreate), not what onResume starts.
+        # Runs once, when the app closes for good. MPOS then cleans and
+        # deletes the screen, so drop references to its widgets.
+        # Release here whatever lives as long as the app does
+        # (opened in onCreate), not what onResume starts.
         super().onDestroy(screen)
         self.count_label = None
         self.uptime_label = None

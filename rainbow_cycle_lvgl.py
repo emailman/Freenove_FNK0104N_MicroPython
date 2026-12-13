@@ -63,7 +63,7 @@ display = st77922.ST77922(
     backlight_pin=41,
     backlight_on_state=st77922.STATE_HIGH,
     color_space=lv.COLOR_FORMAT.RGB565,
-# matches Freenove's documented LV_COLOR_16_SWAP=1 for this panel
+    # matches Freenove's documented LV_COLOR_16_SWAP=1
     rgb565_byte_swap=True,
 )
 display.init()
