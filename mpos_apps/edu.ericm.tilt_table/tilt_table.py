@@ -171,7 +171,8 @@ class TiltTable(Activity):
             if self.state == "calib":
                 self.calib_left -= 1
                 if self.calib_left <= 0:
-                    self.mpu.calibrate(samples=CALIB_SAMPLES, zero_level=True)
+                    self.mpu.calibrate(samples=CALIB_SAMPLES,
+                                       zero_level=True)
                     # don't count the calibration pause
                     self.last_ms = time.ticks_ms()
                     self.state = "play"
