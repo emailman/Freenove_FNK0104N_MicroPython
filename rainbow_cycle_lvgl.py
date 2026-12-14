@@ -71,13 +71,13 @@ display.set_power(True)
 display.set_backlight(100)
 
 _screen = lv.screen_active()
+_screen.set_style_bg_opa(lv.OPA.COVER, 0)
 _colors = [lv.color_hex(c) for c in RAINBOW]
 _step = 0
 
 
 def _show(step: int):
     _screen.set_style_bg_color(_colors[step], 0)
-    _screen.set_style_bg_opa(lv.OPA.COVER, 0)
 
 
 def _tick(_timer):
