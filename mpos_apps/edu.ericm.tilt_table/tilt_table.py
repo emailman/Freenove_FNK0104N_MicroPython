@@ -1,4 +1,5 @@
-"""Tilt Table for MicroPythonOS on the FNK0104N: tilt the board to roll a ball around a square.
+"""Tilt Table for MicroPythonOS on the FNK0104N
+Tilt the board to roll a ball around in a square.
 
 A simplified edu.ericm.imu1 (Tilt Maze): no maze, no goal, no clock.
 Just a ball rolling on a 256 px square table centered on the 480x320
@@ -17,8 +18,8 @@ or Level/Center is tapped) the current position is zeroed as level
 and the ball goes back to the center.  Hold the board the way you
 want "flat" to be for the first half-second.
 
-Everything runs off one lv.timer (TICK_MS) on the LVGL thread. Only the ball moves,
-so plain LVGL objects are fast enough.
+Everything runs off one lv.timer (TICK_MS) on the LVGL thread.
+Only the ball moves, so plain LVGL objects are fast enough.
 """
 
 import math
@@ -53,11 +54,11 @@ FRICTION = 0.985                    # velocity multiplier per tick
 MAX_SPEED = 600.0                   # px/s
 BOUNCE = 0.4
 
-BG = 0x101418
+BG = 0x101418                       # dark gray
 FLOOR = 0x14532D                    # dark green
-EDGE_COLOR = 0x8FB3D9
-BALL_COLOR = 0xF97362
-TEXT = 0xE8EDF2
+EDGE_COLOR = 0x8FB3D9               # light blue
+BALL_COLOR = 0xF97362               # salmon
+TEXT = 0xE8EDF2                     # off-white
 
 
 class TiltTable(Activity):
@@ -171,7 +172,8 @@ class TiltTable(Activity):
                 self.calib_left -= 1
                 if self.calib_left <= 0:
                     self.mpu.calibrate(samples=CALIB_SAMPLES, zero_level=True)
-                    self.last_ms = time.ticks_ms()  # don't count the calibration pause
+                    # don't count the calibration pause
+                    self.last_ms = time.ticks_ms()
                     self.state = "play"
                     self._center_ball()
                     self._set_info("Tilt to roll")
