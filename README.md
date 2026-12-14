@@ -263,6 +263,12 @@ change `AXIS_X`/`AXIS_Y` in `imu1.py`. Physics runs on one 30 ms `lv.timer`, wit
 at most 3 px and circle-against-rectangle wall collisions. Only the ball moves, so plain LVGL
 objects are fast enough.
 
+`edu.ericm.tilt_table` (Tilt Table) is a simplified Tilt Maze: the same GY-521 setup and ball
+physics, but the ball just rolls around a 256 px square in the middle of the screen (it fits
+exactly under MPOS's 32 px top bar) and bounces off its edges. There's no maze, goal or clock.
+The level is zeroed and the ball re-centered when the app opens or comes back, and again when
+you tap Level/Center.
+
 `edu.ericm.soundmeter` (dB Meter) is `sound_meter.py` as an MPOS app, in landscape: the
 onboard mic's level in dBFS as a ~10 s sweeping history chart plus a VU bar with peak hold.
 `AudioManager.recorder()` only writes WAV files, so the app opens I2S(0) RX itself (after
