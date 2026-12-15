@@ -1,0 +1,65 @@
+{
+  "assets": [],
+  "binding": {
+    "lvglRevision": "c033a98afddd65aaafeebea625382a94020fe4a7",
+    "repository": "https://github.com/lvgl/lv_binding_micropython",
+    "revision": "032dda4b7e8419702a4b9c4c8748a4d85d51be61"
+  },
+  "files": [
+    {
+      "bytes": 7848,
+      "file": "README.md"
+    },
+    {
+      "bytes": 361,
+      "file": "lv_conf.defaults.h"
+    },
+    {
+      "bytes": 606,
+      "file": "main.py"
+    },
+    {
+      "bytes": 24186,
+      "file": "ui.json"
+    },
+    {
+      "bytes": 477,
+      "file": "ui.py"
+    },
+    {
+      "bytes": 49299,
+      "file": "uicreator_advanced.py"
+    },
+    {
+      "bytes": 15453,
+      "file": "uicreator_input_modes.py"
+    },
+    {
+      "bytes": 75728,
+      "file": "uicreator_lvgl.py"
+    }
+  ],
+  "format": "micropython",
+  "formatVersion": 1,
+  "lvglVersion": "9.3.0",
+  "objects": [],
+  "requiredConfiguration": [
+    "LV_USE_ARABIC_PERSIAN_CHARS",
+    "LV_USE_BUTTON",
+    "LV_USE_CHECKBOX",
+    "LV_USE_FLEX",
+    "LV_USE_LABEL",
+    "LV_USE_TEXTAREA"
+  ],
+  "screens": [
+    {
+      "index": 0,
+      "name": "Screen 1"
+    }
+  ],
+  "staticCodeWidgets": [],
+  "warnings": [
+    "The application supplies display/input drivers and the LVGL event loop; no board pins are assumed.",
+    "Application C/C++ symbols are replaced by Python variable accessors; attach hardware logic from your own Python module."
+  ]
+}
