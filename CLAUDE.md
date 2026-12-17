@@ -38,6 +38,9 @@ This project also adds its own C module to that build: `mp3` (Helix MP3 decoder,
 re-apply it (steps in `firmware_mods/README.md`) after re-cloning or resetting the clone.
 MP3 playback details are in the `fnk0104n-audio` skill.
 
+To put MicroPythonOS back on the board (flash, reinstall `mpos_apps/`, restore prefs), follow
+the `fnk0104n-mpos-reflash` skill.
+
 ## Display driver architecture (`st77922.py`)
 
 Structurally a copy of `lvgl_micropython`'s own `st77916.py` driver (same chip family, same
