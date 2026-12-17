@@ -212,6 +212,21 @@ Any of these Windows tools will work:
 After a full erase: connect WiFi again in Settings, reinstall the apps (see below), and enter
 a zip code in Weather Zip Code. Until then the top bar shows `--°F`.
 
+## Switching firmware with Claude Code
+
+Two [Claude Code](https://claude.com/claude-code) skills in `.claude/skills/` write down the
+whole switch between the two images, step by step, including what to put back on the board
+after the full erase. Ask Claude Code to switch, or follow the steps by hand.
+
+- **`fnk0104n-mpos-reflash`**: flashes `firmware/mpos_fnk0104n_2026-12-02_0.23.0.bin`, copies
+  every app in `mpos_apps/` to `/apps`, restores the Weather Zip Code location and the time
+  zone, and checks the top bar's weather and clock. WiFi has to be reconnected in Settings.
+- **`fnk0104n-lvgl-reflash`**: flashes `firmware/lvgl_micropy_mp3_2026-12-02.bin`, pushes the
+  display and touch drivers, `boot.py` and the MP3 player, optionally adds `main.py` so the
+  player starts at boot, and checks the display and touch with `hello_world_display.py`.
+
+Both still need someone at the board to press BOOT+RESET for download mode.
+
 ## MicroPythonOS apps
 
 `mpos_apps/` holds apps for the MicroPythonOS image (`firmware/mpos_fnk0104n_*.bin`, runs on
