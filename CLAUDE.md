@@ -39,7 +39,8 @@ re-apply it (steps in `firmware_mods/README.md`) after re-cloning or resetting t
 MP3 playback details are in the `fnk0104n-audio` skill.
 
 To put MicroPythonOS back on the board (flash, reinstall `mpos_apps/`, restore prefs), follow
-the `fnk0104n-mpos-reflash` skill.
+the `fnk0104n-mpos-reflash` skill. To put this project's lvgl_micropython image back (flash,
+push the drivers and the MP3 player), follow the `fnk0104n-lvgl-reflash` skill.
 
 ## Display driver architecture (`st77922.py`)
 
