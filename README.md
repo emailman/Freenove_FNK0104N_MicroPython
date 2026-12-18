@@ -284,6 +284,20 @@ exactly under MPOS's 32 px top bar) and bounces off its edges. There's no maze, 
 The level is zeroed and the ball re-centered when the app opens or comes back, and again when
 you tap Level/Center.
 
+`edu.ericm.stopping` (Stop Car) teaches how far a car travels before it stops. Pick a
+speed (20-70 mph) and a road surface (dry, wet, snow or ice, friction 0.7/0.4/0.2/0.1), tap
+Start; a page with the instructions, your best time and the road scale comes up, and its Back
+button starts the drive: a top-down road scrolls past a car. At a random moment a crate appears
+about 240-400 ft ahead and the big BRAKE button starts blinking; press it as fast as you can
+(pressing before it appears cancels the run). A full-screen results page (with a Back button)
+shows the measured reaction time, reaction distance (speed × reaction time), braking distance
+(speed² / (2 × friction × 32.2 ft/s²)), the total, a typical driver's total with a 1.5 s
+reaction, and whether the car stopped in time or the speed it hit the crate at. A bar shows the
+reaction (yellow) and braking (red) parts to scale, with a tick at the crate. The road is drawn
+at 2 ft per pixel and scrolls by moving three tall strips of road markings, so LVGL redraws
+only a few areas per frame (~28 frames/s, ~23 while BRAKE blinks). The best reaction time is
+saved.
+
 `edu.ericm.soundmeter` (dB Meter) is `sound_meter.py` as an MPOS app, in landscape: the
 onboard mic's level in dBFS as a ~10 s sweeping history chart plus a VU bar with peak hold.
 `AudioManager.recorder()` only writes WAV files, so the app opens I2S(0) RX itself (after
