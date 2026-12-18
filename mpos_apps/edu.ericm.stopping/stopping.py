@@ -15,7 +15,9 @@ times longer. A bar under the results shows both parts to scale, with a tick
 where the crate was.
 
 The road is drawn at 2 ft per pixel (the car is drawn larger than that).
-BRAKE blinks (every 200 ms) from the moment the crate appears until it is pressed.
+BRAKE is gray while driving (it gives no hint when the crate appears), flashes red
+while the car brakes, and stays solid red for a second once the car has stopped, before
+the results page comes up.
 Pressing BRAKE before the crate appears cancels the run.
 
 Rendering: LVGL costs ~3 ms per dirty area on this board, so the road scrolls by
@@ -88,9 +90,12 @@ BRAKE_COLOR = 0xE5484D              # red
 BAR_BG = 0x2A3038
 GOOD = 0x5BD17A
 BAD = 0xFF5A5A
-BRAKE_ON = 0xC81E1E                 # BRAKE's normal red
-BRAKE_OFF = 0x4A0808                # its dark half-blink while the crate is out
+BRAKE_GRAY = 0x6B7280               # live, before it is pressed
+BRAKE_RED = 0xC81E1E
+BRAKE_DARK = 0x4A0808               # the dark half of the flash while braking
+BRAKE_IDLE = 0x3A3F45               # disabled, between runs
 BLINK_MS = 200
+HOLD_MS = 1000                      # solid red after the stop, before the results
 
 
 def _box(parent, x, y, w, h, color, radius=0):
@@ -170,10 +175,10 @@ class StoppingDistance(Activity):
         self.brake = lv.button(screen)
         self.brake.set_pos(PANEL_X, 212)
         self.brake.set_size(PANEL_W, 100)
-        self.brake.set_style_bg_color(lv.color_hex(BRAKE_ON), 0)
-        self.brake.set_style_shadow_width(0, 0)     # a shadow makes every blink redraw slower
-        self.blink = 0
-        self.brake.set_style_bg_color(lv.color_hex(0x3A3F45), lv.STATE.DISABLED)
+        self.brake_hex = BRAKE_GRAY
+        self.brake.set_style_bg_color(lv.color_hex(BRAKE_GRAY), 0)
+        self.brake.set_style_shadow_width(0, 0)     # a shadow makes every flash redraw slower
+        self.brake.set_style_bg_color(lv.color_hex(BRAKE_IDLE), lv.STATE.DISABLED)
         self.brake.add_event_cb(lambda e: self._on_brake(), lv.EVENT.PRESSED, None)
         bl = lv.label(self.brake)
         bl.set_text("BRAKE")
@@ -339,9 +344,8 @@ class StoppingDistance(Activity):
         if self.timer is not None:
             self.timer.delete()
             self.timer = None
-        if self.state in ("driving", "obstacle", "braking"):
+        if self.state in ("driving", "obstacle", "braking", "hold"):
             self.state = "idle"
-            self._blink(0)
             self.brake.add_state(lv.STATE.DISABLED)
             self.crate.add_flag(lv.obj.FLAG.HIDDEN)
             self._show_page("setup")
@@ -362,6 +366,7 @@ class StoppingDistance(Activity):
         self.crate.add_flag(lv.obj.FLAG.HIDDEN)
         self.crash.add_flag(lv.obj.FLAG.HIDDEN)
         self._show_page("run")
+        self._brake_color(BRAKE_GRAY)
         self.brake.remove_state(lv.STATE.DISABLED)
         self.state = "driving"
 
@@ -379,16 +384,23 @@ class StoppingDistance(Activity):
             self.reaction_s = self._elapsed(self.t_seen, now)
             self.t_brake = now
             self.s_brake = self.s_seen + self.v0 * self.reaction_s
-            self.brake.add_state(lv.STATE.DISABLED)
-            self._blink(0)
+            # stays enabled (so it keeps its colors); presses while braking are ignored
+            self._brake_color(BRAKE_RED)
             self.state = "braking"
 
     def _tick(self, _timer):
         st = self.state
-        if st not in ("driving", "obstacle", "braking"):
+        if st not in ("driving", "obstacle", "braking", "hold"):
+            return
+        now = time.ticks_ms()
+        if st == "hold":
+            if time.ticks_diff(now, self.t_hold) >= HOLD_MS:
+                self.state = "done"
+                self.brake.add_state(lv.STATE.DISABLED)
+                self._show_page("setup")
+                self._show_text(*self.pending)
             return
         self.ticks += 1
-        now = time.ticks_ms()
         if st == "driving":
             s = self.v0 * self._elapsed(self.t0, now)
             if time.ticks_diff(now, self.t0) >= self.appear_ms:
@@ -400,15 +412,15 @@ class StoppingDistance(Activity):
                 self.state = "obstacle"
                 return
         elif st == "obstacle":
-            # BRAKE blinks from the moment the crate appears until it is pressed
-            # (dark first, so the change shows at once)
-            self._blink(1 - time.ticks_diff(now, self.t_seen) // BLINK_MS % 2)
             s = self.s_seen + self.v0 * self._elapsed(self.t_seen, now)
             if s >= self.s_obs:          # never braked
                 self._move_road(self.s_obs)
                 self._finish(crash_mph=self.mph)
                 return
         else:
+            # BRAKE flashes red while the car slows (red first: it lit up on the press)
+            self._brake_color(BRAKE_DARK if time.ticks_diff(now, self.t_brake) // BLINK_MS % 2
+                              else BRAKE_RED)
             tb = self._elapsed(self.t_brake, now)
             t_stop = self.v0 / self.decel
             if tb >= t_stop:
@@ -441,24 +453,24 @@ class StoppingDistance(Activity):
 
     # --- results -----------------------------------------------------------------------
 
-    def _blink(self, phase):
-        """BRAKE in its normal red (phase 0) or dark (phase 1); only redraws on a change."""
-        if phase != self.blink:
-            self.blink = phase
-            self.brake.set_style_bg_color(lv.color_hex(BRAKE_OFF if phase else BRAKE_ON), 0)
+    def _brake_color(self, color):
+        """Set BRAKE's color; only redraws on a change (the wide button is costly to redraw
+        in landscape)."""
+        if color != self.brake_hex:
+            self.brake_hex = color
+            self.brake.set_style_bg_color(lv.color_hex(color), 0)
 
     def _finish(self, early=False, crash_mph=None):
-        self._blink(0)
-        self.brake.add_state(lv.STATE.DISABLED)
-        self.state = "done"
         self.run_s = self._elapsed(self.t0)      # for checking the frame rate
         _, mu, word = SURFACES[self.surface]
         v = self.v0
         braking = v * v / (2 * self.decel)
         typical = v * TYPICAL_REACTION_S + braking
 
-        self._show_page("setup")
         if early:
+            self._show_page("setup")
+            self.state = "done"
+            self.brake.add_state(lv.STATE.DISABLED)
             self._show_text("Too early!", BAD,
                             "You braked before anything was on the road.\n"
                             "Wait for the crate to appear, then brake.",
@@ -491,7 +503,11 @@ class StoppingDistance(Activity):
             self.crash.remove_flag(lv.obj.FLAG.HIDDEN)
             title, color = "Crash! You hit the crate at %.0f mph" % crash_mph, BAD
         self._bar(react, braking)
-        self._show_text(title, color, "\n".join(lines), "Back", None, bar=True)
+        # the car has stopped: BRAKE solid red for HOLD_MS, then the results (from _tick)
+        self._brake_color(BRAKE_RED)
+        self.pending = (title, color, "\n".join(lines), "Back", None, True)
+        self.t_hold = time.ticks_ms()
+        self.state = "hold"
 
     def _bar(self, react, braking=0):
         if self.reaction_s is None:
