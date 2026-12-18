@@ -317,7 +317,7 @@ rows that changed, straight into `ST77922Landscape`'s staging buffer (logical (x
 measured ~9.7 UI ticks/s with capture at the full 21.5 frames/s. While MPOS's drawer is open
 the bars aren't drawn, and they are redrawn in full once it closes.
 
-`edu.ericm.mp3player` (MP3 Player) is `mp3_player_ui.py` as an MPOS app, in landscape: a
+`edu.ericm.mp3player` (Play MP3) is `mp3_player_ui.py` as an MPOS app, in landscape: a
 browser for the SD card's folders, the picked song's folder as the playlist, previous /
 play-pause / stop / next, volume, auto-advance, and the title, performer and album from the ID3
 tags (`id3.py`, copied into the app). It needs no firmware change: the MPOS image already has
