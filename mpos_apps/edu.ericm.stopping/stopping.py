@@ -261,7 +261,7 @@ class StoppingDistance(Activity):
         goes back to them."""
         p = self.text_page = _box(screen, 0, TOP, 480, ROAD_H, BG)
         self.title = _label(p, 12, 8, "", lv.font_montserrat_20, TEXT, TEXT_W)
-        self.body = _label(p, 12, 40, "", lv.font_montserrat_16, TEXT, TEXT_W)
+        self.body = _label(p, 12, 38, "", lv.font_montserrat_16, TEXT, TEXT_W)
 
         # summary bar: yellow = reaction distance, red = braking, white tick = the crate
         self.bar = _box(p, 12, 194, BAR_W, 14, BAR_BG)
@@ -271,7 +271,7 @@ class StoppingDistance(Activity):
         self.legend = _label(p, 12, 214, "Yellow: reaction   Red: braking   White: the crate",
                              lv.font_montserrat_14, DIM)
 
-        self.back = _button(p, 12, ROAD_H - 46, TEXT_W, 40, "Back", self._on_back)
+        self.back = _button(p, 12, ROAD_H - 42, TEXT_W, 38, "Back", self._on_back)
         self.back_label = self.back.get_child(0)
         self.back_action = None
         p.add_flag(lv.obj.FLAG.HIDDEN)
@@ -317,11 +317,14 @@ class StoppingDistance(Activity):
         word = SURFACES[self.surface][2]
         article = "an" if word[0] in "aeiou" else "a"
         best = "%.2f s" % (self.best_ms / 1000) if self.best_ms else "none yet"
+        # a warning paragraph for anything but a dry road
+        warning = ("Poor road conditions cause increased stopping distance. "
+                   "Consider driving more slowly than usual.\n\n") if self.surface else ""
         self._show_text(
             "Get ready: %d mph on %s %s road" % (self.mph, article, word), TEXT,
             "When you tap the button below, the car drives off. At a random moment a "
             "crate appears on the road ahead. Press BRAKE as fast as you can. "
-            "Braking before the crate appears cancels the run.\n\n"
+            "Braking before the crate appears cancels the run.\n\n" + warning +
             "Your best reaction so far: %s\n"
             "The road is drawn at 2 ft per pixel (the car isn't to scale)." % best,
             "Back - start driving", self._start)
