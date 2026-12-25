@@ -333,8 +333,11 @@ is a bit shift with 6 dB steps (50 to 99 all sound the same), so `downmix.py` mu
 gain instead, 0.4 dB per volume step. That gain also levels quiet tracks: the app reads the
 loudness tags Windows Media Player writes (PRIV PeakValue / AverageLevel) or ReplayGain tags,
 and boosts a quiet track (up to +12 dB, never past its peak; loud tracks aren't cut). One album
-on the test card was ~10 dB quieter than the rest. Speaker only: the PCM5102A AUX output of
-`mp3_player_ui.py` isn't supported. Like any MPOS audio, a song can skip once during a
+on the test card was ~10 dB quieter than the rest. `AUDIO_OUT` in
+`downmix.py` picks the output: `"aux"` (the current setting) sends stereo to the same external
+PCM5102A DAC as `mp3_player_ui.py` (GPIO46/45/43) and leaves the speaker amp off; `"speaker"` is
+the onboard speaker, mixed to mono. Volume and levelling work on both, and the
+screen shows AUX or SPK under the volume. Like any MPOS audio, a song can skip once during a
 background HTTPS request (see Known limitations).
 
 `edu.ericm.flights` (Flights) is `flight_tracker.py` as an MPOS app, in landscape: the same
@@ -383,7 +386,7 @@ frozen copies.
   it moves in 6 dB steps: every setting from 50 to 99 is the same -6 dB, and it can't make a
   quiet recording louder. The codec itself stays at 0 dB, so there's no hardware volume to fall
   back on. An app that plays music should use the MP3 Player app's `downmix.py`
-  (`mpos_apps/edu.ericm.mp3player/`): it mixes left and right into mono and applies its own
+  (`mpos_apps/edu.ericm.mp3player/`): with `AUDIO_OUT = "speaker"` it mixes left and right into mono and applies its own
   volume in 0.4 dB steps, plus an optional per-track boost. The MP3 Player uses the boost to
   level quiet albums from their loudness tags; one album on the test card was ~10 dB quieter
   than the rest (2026-12-10).

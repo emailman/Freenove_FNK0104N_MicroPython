@@ -1,4 +1,9 @@
-"""Mono-speaker playback for MPOS's file streams: stereo is averaged to (L+R)/2.
+"""Playback for MPOS's file streams on the AUX DAC (stereo) or the onboard speaker (mono).
+
+AUDIO_OUT below picks the output. "aux" is an external PCM5102A I2S DAC (wiring in the repo's
+mp3_player_ui.py): stereo is sent as is, a mono file goes to both channels, and the codec and
+speaker amp stay off. The rest of this text is about "speaker", but the volume part applies to
+both.
 
 The FNK0104N's ES8311 has one DAC channel and plays only the left I2S slot, so MPOS's own
 MP3Stream/WAVStream lose everything panned right (confirmed by ear on 2026-12-10 with a
@@ -25,6 +30,13 @@ stays at 0 dB), warm output, pause, seek and progress.
 """
 import micropython
 
+
+AUDIO_OUT = "aux"  # "aux" (PCM5102A DAC) or "speaker" (onboard, mono)
+AUX = AUDIO_OUT == "aux"
+AUX_PINS = {"sck": 46, "ws": 45, "sd": 43}  # DAC BCK, LCK, DIN
+# The I2S buffer stays at MP3Stream's 32 KiB (~0.19 s of stereo). 64000 bytes would ride over
+# longer stalls, but it is internal RAM: during an HTTPS request the display then failed with
+# ESP_ERR_NO_MEM (257) and the app hung (2026-12-24).
 
 GAIN_ONE = 4096  # gains are fixed point, 12 fraction bits
 _DB_PER_STEP = 0.4  # volume 100 = 0 dB, 50 = -20 dB, 5 = -38 dB, 0 = silent
@@ -64,6 +76,24 @@ def _mix(src: ptr16, dst: ptr16, frames: int, stereo: int, gain: int):
         i += 1
 
 
+@micropython.viper
+def _mono_to_stereo(src: ptr16, dst: ptr16, frames: int, gain: int):
+    """Both channels of dst[i] = the mono sample times gain/4096, clipped to int16."""
+    i = 0
+    while i < frames:
+        a = src[i]
+        if a & 0x8000:
+            a -= 0x10000
+        a = (a * gain) >> 12
+        if a > 32767:
+            a = 32767
+        elif a < -32768:
+            a = -32768
+        dst[2 * i] = a
+        dst[2 * i + 1] = a
+        i += 1
+
+
 class _MonoWriter:
     """Stands in for the stream's machine.I2S: writes mono, with the app's gain applied."""
 
@@ -96,8 +126,31 @@ class _MonoWriter:
         self.i2s.deinit()
 
 
+class _StereoWriter(_MonoWriter):
+    """The AUX version: always writes stereo, with the app's gain applied."""
+
+    def write(self, data):
+        n = len(data) - len(data) % (4 if self.stereo else 2)
+        done = 0
+        mv = memoryview(data)
+        out = memoryview(self.buf)
+        step = len(self.buf) if self.stereo else len(self.buf) // 2
+        while done < n:
+            chunk = min(step, n - done)
+            src = mv[done:done + chunk]
+            if self.stereo:
+                _mix(src, self.buf, chunk // 2, 0, self.gain)  # sample by sample, no mixing
+                self.i2s.write(out[:chunk])
+            else:
+                _mono_to_stereo(src, self.buf, chunk // 2, self.gain)
+                self.i2s.write(out[:chunk * 2])
+            done += chunk
+        return len(data)
+
+
 def mono_stream_class(base):
-    """A subclass of an MPOS file stream class (MP3Stream or WAVStream) that downmixes."""
+    """A subclass of an MPOS file stream class (MP3Stream or WAVStream) that writes through
+    _MonoWriter (speaker) or _StereoWriter (AUX)."""
 
     class MonoStream(base):
         # The base class always runs at volume 100 (no bit shift): the volume and the track
@@ -113,11 +166,15 @@ def mono_stream_class(base):
                 writer.gain = gain_q12(vol, self.track_gain)
 
         def _open_or_reuse_i2s(self, playback_rate, channels, ibuf, keep_warm):
-            super()._open_or_reuse_i2s(playback_rate, 1, ibuf, keep_warm)
+            if AUX:
+                super()._open_or_reuse_i2s(playback_rate, 2, ibuf, keep_warm)
+            else:
+                super()._open_or_reuse_i2s(playback_rate, 1, ibuf, keep_warm)
             self._real_i2s = self._i2s
             if self._i2s is not None:
-                self._writer = _MonoWriter(self._i2s, channels,
-                                           gain_q12(self.user_volume, self.track_gain))
+                writer = _StereoWriter if AUX else _MonoWriter
+                self._writer = writer(self._i2s, channels,
+                                      gain_q12(self.user_volume, self.track_gain))
                 self._i2s = self._writer
 
         def _teardown_i2s(self):
@@ -132,8 +189,8 @@ def mono_stream_class(base):
 
 
 def make_stream(file_path, on_complete=None, volume=None, track_gain=1.0):
-    """A mono-downmixing stream for file_path (.mp3 or .wav) on the default output, built
-    with the same arguments AudioManager's Player uses. Call play() on a thread.
+    """A stream for file_path (.mp3 or .wav) on the output chosen by AUDIO_OUT, built with
+    the same arguments AudioManager's Player uses. Call play() on a thread.
     track_gain (linear) is applied on top of the volume, e.g. to level a quiet album."""
     from mpos import AudioManager
     output = AudioManager.get_default_output()
@@ -146,11 +203,12 @@ def make_stream(file_path, on_complete=None, volume=None, track_gain=1.0):
         file_path=file_path,
         stream_type=None,
         volume=100,  # no bit shift in the base class; _MonoWriter applies the volume
-        i2s_pins=output.i2s_pins,
+        i2s_pins=AUX_PINS if AUX else output.i2s_pins,
         on_complete=on_complete,
         requested_sample_rate=None,
-        on_open=getattr(output, "on_open", None),
-        on_close=getattr(output, "on_close", None),
+        # The hooks switch the codec and speaker amp, which AUX leaves off.
+        on_open=None if AUX else getattr(output, "on_open", None),
+        on_close=None if AUX else getattr(output, "on_close", None),
         warm_ms=getattr(output, "warm_ms", 0),
         repeat_count=1,
     )

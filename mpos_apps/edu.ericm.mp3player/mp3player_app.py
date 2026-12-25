@@ -10,14 +10,14 @@ Decoding is MPOS's own: its firmware has the minimp3 `mp3dec` module, and the pl
 MPOS's MP3Stream, which decodes on its own thread and releases the GIL while decoding. Measured
 on hardware (2026-12-10): a 320 kbps stereo file plays in real time, with no gaps.
 
-But the onboard speaker is mono: the ES8311 plays only the left I2S slot, so MPOS's player
+The sound goes to the PCM5102A AUX DAC in stereo, or to the onboard speaker: set AUDIO_OUT in
+downmix.py. The onboard speaker is mono: the ES8311 plays only the left I2S slot, so MPOS's player
 loses whatever is panned right (confirmed by ear with a left-tone/right-tone test file). So
 the app doesn't use AudioManager.player(); it builds MP3Stream through downmix.py, which opens
 the output as mono I2S and averages each L/R pair. downmix.py also does the volume, in 0.4 dB
 steps (MPOS's own has only 6 dB steps), times a per-track gain that levels quiet albums from
 their loudness tags (_track_gain). Everything else (the board's codec and amp hooks, the warm
-output, pause, progress) is still MPOS's code. Speaker only: the
-PCM5102A AUX DAC of mp3_player_ui.py isn't supported here.
+output, pause, progress) is still MPOS's code.
 
 Threads. One worker thread plays a whole playlist run: it reads the song's tags, plays the
 stream (blocking), then moves on to the next song, so auto-advance doesn't depend on the UI
@@ -420,7 +420,12 @@ class Mp3PlayerApp(Activity):
         self.volume_label = lv.label(self.volume_box)
         self.volume_label.set_style_text_font(lv.font_montserrat_20, 0)
         self.volume_label.set_style_text_color(lv.color_hex(0xFFFFFF), 0)
-        self.volume_label.center()
+        self.volume_label.align(lv.ALIGN.CENTER, 0, -10)
+        self.output_label = lv.label(self.volume_box)  # where the sound goes
+        self.output_label.set_style_text_font(lv.font_montserrat_16, 0)
+        self.output_label.set_style_text_color(lv.color_hex(ACCENT), 0)
+        self.output_label.set_text("AUX" if downmix.AUX else "SPK")
+        self.output_label.align(lv.ALIGN.CENTER, 0, 14)
         self._button(2 * BTN_W, ROW2, BTN_W, BTN_H, lv.SYMBOL.PLUS,
                      lambda: _pb.change_volume(VOLUME_STEP))
         self._button(3 * BTN_W, ROW2, BTN_W, BTN_H, lv.SYMBOL.DIRECTORY,
@@ -687,4 +692,4 @@ class Mp3PlayerApp(Activity):
             self.play_label.set_text(lv.SYMBOL.PLAY if show_play else lv.SYMBOL.PAUSE)
         if last is None or last[5] != _pb.volume:
             self.volume_label.set_text("Vol %d" % _pb.volume)
-            self.volume_label.center()
+            self.volume_label.align(lv.ALIGN.CENTER, 0, -10)
