@@ -253,6 +253,7 @@ def play_index(index):
     if not 0 <= index < len(_playlist):
         return
     if player.state == Mp3Player.STOP:
+        _pending = None  # this replaces a song _refresh_ui was about to start
         _start(index)
     else:
         _user_stopped = True
@@ -287,7 +288,10 @@ def _stop_now():
 
 def step(delta):
     if _playlist:
-        play_index((max(_index, 0) + delta) % len(_playlist))
+        # Count from a song still waiting to start (_index only changes in _start()), so that
+        # quick repeated presses each move one track.
+        current = _index if _pending is None else _pending
+        play_index((max(current, 0) + delta) % len(_playlist))
 
 
 def change_volume(delta):
