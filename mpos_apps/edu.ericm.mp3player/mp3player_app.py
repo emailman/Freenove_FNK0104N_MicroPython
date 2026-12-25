@@ -22,9 +22,12 @@ output, pause, progress) is still MPOS's code.
 Threads. One worker thread plays a whole playlist run: it reads the song's tags, plays the
 stream (blocking), then moves on to the next song, so auto-advance doesn't depend on the UI
 timer. The worker never touches LVGL. The 100 ms UI timer (running only while the app is in
-the foreground) only reads the worker's state. Starting another song stops the worker and
-waits for it to end (it notices within one decode chunk) before starting a new one, so the
-I2S channel is never opened twice.
+the foreground) reads the worker's state and starts a requested song. Picking another song
+records the request and tells the worker to stop (it notices within one decode chunk); poll(),
+called by the UI timer, starts the new worker once the old one has ended, so the I2S channel is
+never opened twice. Button handlers must never wait for the worker: MicroPython runs LVGL's
+scheduled callbacks on whichever Python thread is running, sometimes the worker itself, which
+would then wait for its own end (until 2026-12-25, NEXT often showed "Player is busy").
 
 Leaving the app (back swipe) stops the music in onDestroy.
 
@@ -144,7 +147,8 @@ def _track_gain(tags):
 
 class _Playback:
     """The playlist and the worker thread that plays it. Shared by UI and worker: the worker
-    writes index/tags/stream/message/alive, the UI only reads them (and sets cancel)."""
+    writes index/tags/stream/message/alive, the UI only reads them (and sets cancel).
+    Only poll() starts a worker, when none is alive."""
 
     def __init__(self):
         self.playlist = []  # full paths of the .mp3 files in the song's folder
@@ -154,19 +158,23 @@ class _Playback:
         self.message = ""  # error text shown instead of the song info
         self.alive = False
         self.cancel = False
+        self.request = None  # playlist index to play once the worker has ended
+        self.worker_id = None  # its thread
         self.volume = AudioManager.get_volume()
         self.songs = 0  # songs started -- diagnostics
 
     def _worker(self, start):
+        self.worker_id = _thread.get_ident()
         i = start
         try:
             while not self.cancel and 0 <= i < len(self.playlist):
                 path = self.playlist[i]
-                self.index = i
                 try:
                     tags = id3.read_tags(path)
                 except OSError:
                     tags = {}
+                if self.cancel:
+                    break  # another song was picked: index and tags are now its own
                 self.tags = tags
                 result = []
                 gain = _track_gain(tags)
@@ -188,30 +196,49 @@ class _Playback:
                     self.message = msg or "Can't play this file"
                     break
                 i += 1
+                if i < len(self.playlist):
+                    self.index = i
         except Exception as e:
             self.message = str(e) or "Playback failed"
         finally:
             self.stream = None
             self.alive = False
 
-    def stop(self, timeout_ms=2000):
-        """Stops the worker and waits until it has ended (and released the I2S output)."""
+    def stop(self):
+        """Tells the worker to stop, without waiting for it (see the module docstring)."""
+        self.request = None
         self.cancel = True
         stream = self.stream
         if stream is not None:
             stream.resume()  # a paused stream would wait forever
             stream.stop()
+
+    def close(self, timeout_ms=500):
+        """Stops, and waits for the I2S output to be free unless we're on the worker's thread."""
+        self.stop()
+        if _thread.get_ident() == self.worker_id:
+            return
         t0 = time.ticks_ms()
         while self.alive and time.ticks_diff(time.ticks_ms(), t0) < timeout_ms:
             time.sleep_ms(10)
 
     def play(self, index):
+        """Plays playlist[index] as soon as the current song has stopped."""
         if not 0 <= index < len(self.playlist):
             return
         self.stop()
-        if self.alive:
-            self.message = "Player is busy"
+        self.index = index
+        self.tags = {}
+        self.message = ""
+        self.request = index  # the UI timer's poll() starts it
+
+    def poll(self):
+        """Starts the requested song if no worker is running. Only the UI timer may call this:
+        two callers at once, on different threads, could each start a worker."""
+        index = self.request
+        if index is None or self.alive:
             return
+        self.request = None
         try:
             AudioManager.stop()  # anything another app left playing
         except Exception:
@@ -227,12 +254,12 @@ class _Playback:
 
     def toggle_pause(self):
         stream = self.stream
-        if stream is not None and self.alive:
+        if stream is not None and self.alive and not self.cancel:
             if stream.is_paused():
                 stream.resume()
             else:
                 stream.pause()
-        elif self.playlist:
+        elif self.playlist and self.request is None:
             self.play(max(self.index, 0))  # stopped: start the current song again
 
     def step(self, delta):
@@ -249,7 +276,7 @@ class _Playback:
     def state(self):
         """(playing, paused, elapsed s, total s)"""
         stream = self.stream
-        if stream is None or not self.alive:
+        if stream is None or not self.alive or self.cancel:
             return False, False, 0, 0
         elapsed = (stream.get_progress_ms() or 0) // 1000
         total = (stream.get_duration_ms() or 0) // 1000
@@ -481,7 +508,7 @@ class Mp3PlayerApp(Activity):
             self.timer = None
 
     def onDestroy(self, screen):
-        _pb.stop()
+        _pb.close()
         super().onDestroy(screen)
 
     @staticmethod
@@ -634,6 +661,7 @@ class Mp3PlayerApp(Activity):
     # --- UI refresh -------------------------------------------------------------
 
     def _refresh(self, _timer):
+        _pb.poll()
         if self.browser is not None:
             self._fill_titles()
             self._scroll_rows()
