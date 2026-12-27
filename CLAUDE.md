@@ -40,7 +40,9 @@ MP3 playback details are in the `fnk0104n-audio` skill.
 
 To put MicroPythonOS back on the board (flash, reinstall `mpos_apps/`, restore prefs), follow
 the `fnk0104n-mpos-reflash` skill. To put this project's lvgl_micropython image back (flash,
-push the drivers and the MP3 player), follow the `fnk0104n-lvgl-reflash` skill.
+push the drivers and the MP3 player), follow the `fnk0104n-lvgl-reflash` skill. To put the XiaoZhi
+AI voice assistant on it, follow the `fnk0104n-xiaozhi-reflash` skill. While XiaoZhi runs, the
+board is on COM11 just as in download mode, so seeing COM11 doesn't prove it is ready to flash.
 
 ## Display driver architecture (`st77922.py`)
 

@@ -251,10 +251,39 @@ Any of these Windows tools will work:
 After a full erase: connect WiFi again in Settings, reinstall the apps (see below), and enter
 a zip code in Weather Zip Code. Until then the top bar shows `--°F`.
 
+## Flashing XiaoZhi AI
+
+[XiaoZhi](https://github.com/78/xiaozhi-esp32) is an AI voice assistant: you talk to the board and
+it answers through the onboard speaker. Its official v2.6.1 release includes an image for the LCD
+Wiki ES3C35P, which has the same hardware as this board. It has English text and the wake word
+"Hi, ESP".
+
+XiaoZhi replaces everything in the board's internal flash, so none of this repo's scripts or apps
+run while it is installed. The SD card is not touched, and the AUX DAC is not used.
+
+1. Download `v2.6.1_lcdwiki-es3c35p.zip` from the
+   [v2.6.1 release](https://github.com/78/xiaozhi-esp32/releases/tag/v2.6.1) (it is not in this
+   repo) and extract `merged-binary.bin` to `firmware\xiaozhi_v2.6.1_lcdwiki-es3c35p\`.
+2. Enter download mode as described under **Flashing MicroPythonOS**, then:
+
+   ```
+   esptool --chip esp32s3 --port COM11 --baud 460800 --before no-reset --after watchdog-reset write-flash --erase-all 0x0 firmware\xiaozhi_v2.6.1_lcdwiki-es3c35p\merged-binary.bin
+   ```
+3. On a phone, join the board's `Xiaozhi-...` hotspot, open <http://192.168.4.1> and choose a
+   2.4 GHz WiFi network.
+4. Sign in at <https://xiaozhi.me>, choose Add Device and enter the 6-digit code the board shows.
+   Set the assistant's language, voice and AI model there.
+5. Say "Hi, ESP", or press **BOOT** briefly to start or stop a conversation.
+
+Your voice is sent to XiaoZhi's servers during a conversation.
+
+While XiaoZhi runs, the board shows up on the same COM port as in download mode (COM11), not COM12.
+Before flashing another image, enter download mode by hand even though that port is already there.
+
 ## Switching firmware with Claude Code
 
-Two [Claude Code](https://claude.com/claude-code) skills in `.claude/skills/` write down the
-whole switch between the two images, step by step, including what to put back on the board
+Three [Claude Code](https://claude.com/claude-code) skills in `.claude/skills/` write down the
+whole switch between the three images, step by step, including what to put back on the board
 after the full erase. Ask Claude Code to switch, or follow the steps by hand.
 
 - **`fnk0104n-mpos-reflash`**: flashes `firmware/mpos_fnk0104n_2026-12-02_0.23.0.bin`, copies
@@ -263,8 +292,10 @@ after the full erase. Ask Claude Code to switch, or follow the steps by hand.
 - **`fnk0104n-lvgl-reflash`**: flashes `firmware/lvgl_micropy_mp3_2026-12-02.bin`, pushes the
   display and touch drivers, `boot.py` and the MP3 player, optionally adds `main.py` so the
   player starts at boot, and checks the display and touch with `hello_world_display.py`.
+- **`fnk0104n-xiaozhi-reflash`**: downloads and verifies the XiaoZhi image, flashes it, checks that
+  it boots, and covers the WiFi and xiaozhi.me setup, which you do yourself.
 
-Both still need someone at the board to press BOOT+RESET for download mode.
+All three still need someone at the board to press BOOT+RESET for download mode.
 
 ## MicroPythonOS apps
 
