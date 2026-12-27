@@ -1,6 +1,7 @@
 """Playback for MPOS's file streams on the AUX DAC (stereo) or the onboard speaker (mono).
 
-AUDIO_OUT below picks the output. "aux" is an external PCM5102A I2S DAC (wiring in the repo's
+set_aux() picks the output (the app's DAC/SPK button calls it) and saves the choice; AUDIO_OUT
+below is only the default until one has been saved. "aux" is an external PCM5102A I2S DAC (wiring in the repo's
 mp3_player_ui.py): stereo is sent as is, a mono file goes to both channels, and the codec and
 speaker amp stay off. The rest of this text is about "speaker", but the volume part applies to
 both.
@@ -31,12 +32,50 @@ stays at 0 dB), warm output, pause, seek and progress.
 import micropython
 
 
-AUDIO_OUT = "aux"  # "aux" (PCM5102A DAC) or "speaker" (onboard, mono)
-AUX = AUDIO_OUT == "aux"
+AUDIO_OUT = "aux"  # the default: "aux" (PCM5102A DAC) or "speaker" (onboard, mono)
+PREFS = "edu.ericm.mp3player"
+_aux = None  # the current choice, read from the prefs on first use
 AUX_PINS = {"sck": 46, "ws": 45, "sd": 43}  # DAC BCK, LCK, DIN
 # The I2S buffer stays at MP3Stream's 32 KiB (~0.19 s of stereo). 64000 bytes would ride over
 # longer stalls, but it is internal RAM: during an HTTPS request the display then failed with
 # ESP_ERR_NO_MEM (257) and the app hung (2026-12-24).
+
+
+
+def is_aux():
+    """True if the sound goes to the DAC, False for the onboard speaker."""
+    global _aux
+    if _aux is None:
+        choice = AUDIO_OUT
+        try:
+            from mpos import SharedPreferences
+            choice = SharedPreferences(PREFS).get_string("output", AUDIO_OUT)
+        except Exception:
+            pass
+        _aux = choice != "speaker"
+    return _aux
+
+
+def set_aux(aux):
+    """Picks the output for the next stream and saves the choice."""
+    global _aux
+    _aux = bool(aux)
+    try:
+        from mpos import SharedPreferences
+        editor = SharedPreferences(PREFS).edit()
+        editor.put_string("output", "aux" if _aux else "speaker")
+        editor.commit()
+    except Exception as e:
+        print("mp3player: output choice not saved:", e)
+
+
+def _detach_dac():
+    """Disconnects the DAC's pins. After deinit() they stay routed to I2S 0, which the speaker
+    uses too, so the DAC would play along with it (found on the Waveshare board, 2026-12-27)."""
+    from machine import Pin
+    for pin in AUX_PINS.values():
+        Pin(pin, Pin.IN, Pin.PULL_DOWN)
+
 
 GAIN_ONE = 4096  # gains are fixed point, 12 fraction bits
 _DB_PER_STEP = 0.4  # volume 100 = 0 dB, 50 = -20 dB, 5 = -38 dB, 0 = silent
@@ -148,7 +187,7 @@ class _StereoWriter(_MonoWriter):
         return len(data)
 
 
-def mono_stream_class(base):
+def mono_stream_class(base, aux):
     """A subclass of an MPOS file stream class (MP3Stream or WAVStream) that writes through
     _MonoWriter (speaker) or _StereoWriter (AUX)."""
 
@@ -166,13 +205,17 @@ def mono_stream_class(base):
                 writer.gain = gain_q12(vol, self.track_gain)
 
         def _open_or_reuse_i2s(self, playback_rate, channels, ibuf, keep_warm):
-            if AUX:
+            if aux:
                 super()._open_or_reuse_i2s(playback_rate, 2, ibuf, keep_warm)
             else:
+                warm = getattr(self, "_warm", None)
+                if warm and warm["pins"][1] == AUX_PINS["sck"]:
+                    self.release_warm()  # the DAC, kept running after the last song
+                _detach_dac()
                 super()._open_or_reuse_i2s(playback_rate, 1, ibuf, keep_warm)
             self._real_i2s = self._i2s
             if self._i2s is not None:
-                writer = _StereoWriter if AUX else _MonoWriter
+                writer = _StereoWriter if aux else _MonoWriter
                 self._writer = writer(self._i2s, channels,
                                       gain_q12(self.user_volume, self.track_gain))
                 self._i2s = self._writer
@@ -189,26 +232,27 @@ def mono_stream_class(base):
 
 
 def make_stream(file_path, on_complete=None, volume=None, track_gain=1.0):
-    """A stream for file_path (.mp3 or .wav) on the output chosen by AUDIO_OUT, built with
+    """A stream for file_path (.mp3 or .wav) on the output is_aux() gives, built with
     the same arguments AudioManager's Player uses. Call play() on a thread.
     track_gain (linear) is applied on top of the volume, e.g. to level a quiet album."""
     from mpos import AudioManager
     output = AudioManager.get_default_output()
+    aux = is_aux()
     if file_path.lower().endswith(".mp3"):
         from mpos.audio.stream_mp3 import MP3Stream as base
     else:
         from mpos.audio.stream_wav import WAVStream as base
-    cls = mono_stream_class(base)
+    cls = mono_stream_class(base, aux)
     stream = cls(
         file_path=file_path,
         stream_type=None,
         volume=100,  # no bit shift in the base class; _MonoWriter applies the volume
-        i2s_pins=AUX_PINS if AUX else output.i2s_pins,
+        i2s_pins=AUX_PINS if aux else output.i2s_pins,
         on_complete=on_complete,
         requested_sample_rate=None,
         # The hooks switch the codec and speaker amp, which AUX leaves off.
-        on_open=None if AUX else getattr(output, "on_open", None),
-        on_close=None if AUX else getattr(output, "on_close", None),
+        on_open=None if aux else getattr(output, "on_open", None),
+        on_close=None if aux else getattr(output, "on_close", None),
         warm_ms=getattr(output, "warm_ms", 0),
         repeat_count=1,
     )

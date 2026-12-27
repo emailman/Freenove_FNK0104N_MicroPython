@@ -84,7 +84,8 @@ touch = st77922_touch.ST77922Touch(device=touch_device, reset_pin=48, int_pin=47
 
 # --- Audio ---------------------------------------------------------------------------------
 
-# Where the sound goes:
+# Where the sound goes. Tapping the volume box switches between the two, and the choice is saved
+# in OUTPUT_FILE on the board; AUDIO_OUT is only the default until then.
 #   "speaker": the onboard ES8311 codec and speaker amp (I2S on internal pins 18/21/15).
 #   "aux":     an external I2S DAC board with a 3.5 mm jack (e.g. a PCM5102A board), wired to
 #              the "Extended IO" (P3) and "UART" (P2) headers -- for a speaker's AUX input:
@@ -101,17 +102,26 @@ touch = st77922_touch.ST77922Touch(device=touch_device, reset_pin=48, int_pin=47
 #              it over is harmless. GPIO44 (UART0 receive) is left alone: driving it would feed
 #              noise into the REPL as if it were typed.
 AUDIO_OUT = "aux"
+OUTPUT_FILE = "/audio_out.txt"
 
 I2S_ID = 0
-if AUDIO_OUT == "aux":
-    I2S_BCK = 46
-    I2S_WS = 45
-    I2S_SD = 43
-else:
-    I2S_BCK = 18
-    I2S_WS = 21
-    I2S_SD = 15
-AUX = AUDIO_OUT == "aux"
+AUX_PINS = (46, 45, 43)  # BCK, LCK, DIN
+SPEAKER_PINS = (18, 21, 15)
+
+
+def _load_output():
+    try:
+        with open(OUTPUT_FILE) as f:
+            choice = f.read().strip()
+        if choice in ("aux", "speaker"):
+            return choice
+    except OSError:
+        pass
+    return AUDIO_OUT
+
+
+_aux = _load_output() == "aux"  # the output chosen, used from the next _start()
+_on_aux = _aux  # the output the current song was started on
 I2S_IBUF = 64000  # see FRAMES_PER_WRITE
 AMP_ENABLE_PIN = 1  # active-LOW
 
@@ -134,9 +144,33 @@ volume = 70
 
 
 class _Player(Mp3Player):
-    """Mp3Player that counts its I2S callbacks, so a dropped callback can be spotted."""
+    """Mp3Player that counts its I2S callbacks, so a dropped callback can be spotted, and that
+    can start a song part-way through (see switch_output)."""
 
     calls = 0
+    start_at = None  # (frames, file offset) for the next play(), or None for the beginning
+    quiet_start = False  # blank the frame play() sends before the song can be paused
+
+    def position(self):
+        """(frames decoded, file offset of the next one). Only while the file is open."""
+        return self.frames, self.f.tell() - (self.end - self.pos)
+
+    def _rewind(self):  # play() calls this just before it decodes the first frame
+        if self.start_at is None:
+            super()._rewind()
+            return
+        (self.frames, offset), self.start_at = self.start_at, None
+        self.f.seek(offset)
+        self.pos = self.end = 0
+        self.eof = False
+        self._fill()
+
+    def _decode(self, out=0):
+        n = super()._decode(out)
+        if self.quiet_start:
+            self.quiet_start = False
+            self.pcm_mv[out:out + n] = bytes(n)
+        return n
 
     def i2s_callback(self, arg):
         self.calls += 1
@@ -144,9 +178,22 @@ class _Player(Mp3Player):
 
 
 gc.collect()
-player = _Player(id=I2S_ID, sck_pin=I2S_BCK, ws_pin=I2S_WS, sd_pin=I2S_SD,
-                 ibuf=I2S_IBUF, root="/", frames_per_write=FRAMES_PER_WRITE,
-                 downmix=not AUX)  # the onboard speaker is mono: mix L+R
+player = _Player(id=I2S_ID, sck_pin=None, ws_pin=None, sd_pin=None,  # set by _use_output()
+                 ibuf=I2S_IBUF, root="/", frames_per_write=FRAMES_PER_WRITE)
+
+
+def _use_output():
+    """Points the stopped player at the chosen output."""
+    global _on_aux
+    _on_aux = _aux
+    player.sck_pin, player.ws_pin, player.sd_pin = AUX_PINS if _aux else SPEAKER_PINS
+    player.downmix = not _aux  # the onboard speaker is mono: mix L+R
+    if not _aux:
+        # The DAC's pins stay routed to the I2S port after deinit(), and the speaker uses the
+        # same port, so the DAC would play along with it.
+        for pin in AUX_PINS:
+            Pin(pin, Pin.IN, Pin.PULL_DOWN)
+    amp_enable.value(1 if _aux else 0)
 
 
 def _mount_sd():
@@ -196,6 +243,7 @@ def _parent(folder):
 _playlist = []  # full paths of the .mp3 files in the folder the current song came from
 _index = -1
 _pending = None  # index to start once the previous song's I2S channel has shut down
+_resume = None  # (position, paused, track seconds) if _pending is a song switch_output() moved
 _user_stopped = True
 _last_calls = 0
 _last_progress = 0
@@ -206,7 +254,9 @@ _tags = {}  # the current song's ID3 title/artist/album (see id3.py)
 
 def _start(index):
     """Starts _playlist[index]. The player must be in STOP."""
-    global _index, _user_stopped, _message, _track_seconds, _last_progress, _tags
+    global _index, _user_stopped, _message, _track_seconds, _last_progress, _tags, _resume
+    resume, _resume = _resume, None
+    paused = resume is not None and resume[1]
     _index = index
     _tags = {}
     path = _playlist[index]
@@ -217,8 +267,9 @@ def _start(index):
     except OSError:
         pass
     _titles[path] = _tags.get("title", "")
-    if not AUX:
-        amp_enable.value(0)
+    _use_output()
+    player.start_at = resume[0] if resume else None
+    player.quiet_start = paused
     try:
         player.play(path.lstrip("/"))  # root is "/"
     except (OSError, ValueError) as e:
@@ -226,16 +277,22 @@ def _start(index):
         _user_stopped = True
         amp_enable.value(1)
         return
-    if not AUX:
+    if _aux:
+        if paused:
+            player.state = Mp3Player.PAUSE
+    else:
         player.state = Mp3Player.PAUSE  # silence while the codec locks onto BCLK
         time.sleep_ms(50)
         codec.power_on()
         codec.set_volume(volume)
-        player.state = Mp3Player.RESUME
+        if not paused:
+            player.state = Mp3Player.RESUME
     _message = ""
     _user_stopped = False
     _last_progress = time.ticks_ms()
-    if "length_ms" in _tags:
+    if resume:
+        _track_seconds = resume[2]
+    elif "length_ms" in _tags:
         _track_seconds = _tags["length_ms"] // 1000
     elif player.vbr_frames:  # exact: Xing/Info/VBRI frame count (1152 samples per frame)
         _track_seconds = player.vbr_frames * 1152 // player.sample_rate
@@ -249,9 +306,10 @@ def _start(index):
 
 def play_index(index):
     """Plays _playlist[index], stopping whatever is playing first."""
-    global _pending, _user_stopped
+    global _pending, _user_stopped, _resume
     if not 0 <= index < len(_playlist):
         return
+    _resume = None
     if player.state == Mp3Player.STOP:
         _pending = None  # this replaces a song _refresh_ui was about to start
         _start(index)
@@ -271,17 +329,37 @@ def toggle_pause():
 
 
 def stop():
-    global _user_stopped, _pending
+    global _user_stopped, _pending, _resume
     _user_stopped = True
-    _pending = None
+    _pending = _resume = None
     _stop_now()
+
+
+def switch_output():
+    """Switches between the DAC and the onboard speaker. A song in progress moves over: what is
+    already in the I2S buffer plays out on the old output, then the song goes on from the next
+    frame on the new one."""
+    global _aux, _pending, _resume, _user_stopped
+    _aux = not _aux
+    if player.state in (Mp3Player.PLAY, Mp3Player.PAUSE, Mp3Player.RESUME):
+        paused = player.state == Mp3Player.PAUSE
+        player.stop()  # nothing more is decoded after this, and the file stays open a while
+        _resume = (player.position(), paused, _track_seconds)
+        _pending = _index
+        _user_stopped = True
+    # Otherwise nothing is playing, or the song about to start will use the new output.
+    try:
+        with open(OUTPUT_FILE, "w") as f:
+            f.write("aux" if _aux else "speaker")
+    except OSError as e:
+        print("Output choice not saved:", e)
 
 
 def _stop_now():
     # The player lets its buffered audio (up to ~0.7 s) play out before stopping, which is
     # right at the end of a song but sounds sluggish after a tap: mute that part. _start()
     # sets the volume again.
-    if not AUX and player.state not in (Mp3Player.STOP, Mp3Player.FLUSH):
+    if not _on_aux and player.state not in (Mp3Player.STOP, Mp3Player.FLUSH):
         codec.set_volume(0)
     player.stop()
 
@@ -297,7 +375,7 @@ def step(delta):
 def change_volume(delta):
     global volume
     volume = max(0, min(100, volume + delta))
-    if not AUX and player.state not in (Mp3Player.STOP, Mp3Player.FLUSH):
+    if not _on_aux and player.state not in (Mp3Player.STOP, Mp3Player.FLUSH):
         codec.set_volume(volume)
 
 
@@ -522,14 +600,32 @@ _, play_label = _button(QUARTER, ROW1, QUARTER, ROW_H, lv.SYMBOL.PLAY, toggle_pa
 _button(2 * QUARTER, ROW1, QUARTER, ROW_H, lv.SYMBOL.STOP, stop)
 _button(3 * QUARTER, ROW1, QUARTER, ROW_H, lv.SYMBOL.NEXT, lambda: step(1))
 
-if not AUX:  # the DAC has no volume control: use the speaker's own
-    _button(0, ROW2, THIRD, ROW_H, lv.SYMBOL.MINUS, lambda: change_volume(-VOLUME_STEP))
-volume_box = _panel(screen, THIRD, ROW2, DISPLAY_WIDTH - 2 * THIRD, ROW_H, BG)
+minus_button, _ = _button(0, ROW2, THIRD, ROW_H, lv.SYMBOL.MINUS,
+                          lambda: change_volume(-VOLUME_STEP))
+plus_button, _ = _button(DISPLAY_WIDTH - THIRD, ROW2, THIRD, ROW_H, lv.SYMBOL.PLUS,
+                         lambda: change_volume(VOLUME_STEP))
+# The volume box is also the DAC / speaker switch.
+volume_box, _old = _button(THIRD, ROW2, DISPLAY_WIDTH - 2 * THIRD, ROW_H, "", switch_output)
+_old.delete()
 volume_label = _scaled_label(volume_box, "", 0xFFFFFF, 1.5)
-volume_label.center()
-if not AUX:
-    _button(DISPLAY_WIDTH - THIRD, ROW2, THIRD, ROW_H, lv.SYMBOL.PLUS,
-            lambda: change_volume(VOLUME_STEP))
+volume_label.align(lv.ALIGN.CENTER, 0, -14)
+output_label = lv.label(volume_box)
+output_label.set_style_text_font(lv.font_montserrat_16, 0)
+output_label.set_style_text_color(lv.color_hex(ACCENT), 0)
+output_label.set_text("")
+output_label.align(lv.ALIGN.CENTER, 0, 18)
+
+
+def _show_output():
+    volume_label.set_text("AUX out" if _aux else "Vol %d" % volume)
+    output_label.set_text(lv.SYMBOL.AUDIO + " DAC" if _aux else lv.SYMBOL.VOLUME_MAX + " SPK")
+    for button in (minus_button, plus_button):
+        if _aux:  # the DAC has no volume control: use the external speaker's own
+            button.add_flag(lv.obj.FLAG.HIDDEN)
+        else:
+            button.remove_flag(lv.obj.FLAG.HIDDEN)
+    volume_box.invalidate()
+
 
 _button(0, ROW3, DISPLAY_WIDTH, DISPLAY_HEIGHT - ROW3, lv.SYMBOL.DIRECTORY + "  BROWSE",
         lambda: open_browser(), 0x004080)
@@ -746,7 +842,7 @@ def _refresh_ui(_timer):
     else:
         when, fill = "", 0
     paused = state == Mp3Player.PAUSE or not playing
-    ui = (song, folder, when, fill, paused, volume, artist, album)
+    ui = (song, folder, when, fill, paused, volume, artist, album, _aux)
     if ui == _last_ui:
         song_line.step()
         album_line.step()
@@ -772,9 +868,8 @@ def _refresh_ui(_timer):
     if last is None or last[4] != paused:
         play_label.set_text(lv.SYMBOL.PLAY if paused else lv.SYMBOL.PAUSE)
         play_label.get_parent().invalidate()  # scaled label: see fnk0104n-lvgl-text
-    if last is None or last[5] != volume:
-        volume_label.set_text("AUX out" if AUX else "Vol %d" % volume)
-        volume_box.invalidate()
+    if last is None or last[5] != volume or last[8] != _aux:
+        _show_output()
 
 
 _ui_timer = lv.timer_create(_refresh_ui, 100, None)

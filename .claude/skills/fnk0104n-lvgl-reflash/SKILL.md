@@ -62,9 +62,9 @@ What each is for:
   display script needs them. They are loose files, not frozen into the image.
 - `boot.py`: turns the backlight (GPIO41) off at boot, so a reset darkens the screen instead
   of leaving the last picture lit.
-- `es8311.py`, `mp3player.py`, `id3.py`, `mp3_player_ui.py`: the touch MP3 player. It is set
-  to `AUDIO_OUT = "aux"` (the PCM5102A DAC on GPIO46/45/43). For the onboard speaker, change
-  it to `"speaker"` in the repo first.
+- `es8311.py`, `mp3player.py`, `id3.py`, `mp3_player_ui.py`: the touch MP3 player. It starts
+  on the PCM5102A DAC (GPIO46/45/43); tap the volume box to switch to the onboard speaker. The
+  choice is saved in `/audio_out.txt` on the board, which an erase removes.
 
 Other repo scripts are run from the PC with `mpremote connect COM12 run <script>` and don't
 need to be on the board. Push any extra module a script imports (e.g. `airlines.py` for

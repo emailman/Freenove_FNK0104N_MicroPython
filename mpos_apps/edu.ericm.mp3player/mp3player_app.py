@@ -10,8 +10,9 @@ Decoding is MPOS's own: its firmware has the minimp3 `mp3dec` module, and the pl
 MPOS's MP3Stream, which decodes on its own thread and releases the GIL while decoding. Measured
 on hardware (2026-12-10): a 320 kbps stereo file plays in real time, with no gaps.
 
-The sound goes to the PCM5102A AUX DAC in stereo, or to the onboard speaker: set AUDIO_OUT in
-downmix.py. The onboard speaker is mono: the ES8311 plays only the left I2S slot, so MPOS's player
+The sound goes to the PCM5102A AUX DAC in stereo, or to the onboard speaker. Tapping the volume
+box (it shows DAC or SPK) switches between them, carrying on from the same place in the song; the
+choice is saved. The onboard speaker is mono: the ES8311 plays only the left I2S slot, so MPOS's player
 loses whatever is panned right (confirmed by ear with a left-tone/right-tone test file). So
 the app doesn't use AudioManager.player(); it builds MP3Stream through downmix.py, which opens
 the output as mono I2S and averages each L/R pair. downmix.py also does the volume, in 0.4 dB
@@ -159,11 +160,12 @@ class _Playback:
         self.alive = False
         self.cancel = False
         self.request = None  # playlist index to play once the worker has ended
+        self.start_at = (0, False)  # (ms, paused) for the first song of the next run
         self.worker_id = None  # its thread
         self.volume = AudioManager.get_volume()
         self.songs = 0  # songs started -- diagnostics
 
-    def _worker(self, start):
+    def _worker(self, start, at_ms, paused):
         self.worker_id = _thread.get_ident()
         i = start
         try:
@@ -182,6 +184,11 @@ class _Playback:
                     print("track gain %.2f" % gain, path)
                 stream = downmix.make_stream(path, on_complete=result.append,
                                              volume=self.volume, track_gain=gain)
+                if at_ms:
+                    stream.seek(at_ms)  # play() jumps there before its first read
+                if paused:
+                    stream.pause()
+                at_ms, paused = 0, False
                 self.stream = stream
                 self.message = ""
                 self.songs += 1
@@ -222,11 +229,12 @@ class _Playback:
         while self.alive and time.ticks_diff(time.ticks_ms(), t0) < timeout_ms:
             time.sleep_ms(10)
 
-    def play(self, index):
+    def play(self, index, at_ms=0, paused=False):
         """Plays playlist[index] as soon as the current song has stopped."""
         if not 0 <= index < len(self.playlist):
             return
         self.stop()
+        self.start_at = (at_ms, paused)
         self.index = index
         self.tags = {}
         self.message = ""
@@ -250,7 +258,7 @@ class _Playback:
         self.cancel = False
         self.alive = True
         _thread.stack_size(TaskManager.good_stack_size())
-        _thread.start_new_thread(self._worker, (index,))
+        _thread.start_new_thread(self._worker, (index,) + self.start_at)
 
     def toggle_pause(self):
         stream = self.stream
@@ -265,6 +273,14 @@ class _Playback:
     def step(self, delta):
         if self.playlist:
             self.play((max(self.index, 0) + delta) % len(self.playlist))
+
+    def switch_output(self):
+        """DAC <-> onboard speaker. A song in progress carries on from the same place."""
+        downmix.set_aux(not downmix.is_aux())
+        stream = self.stream
+        if self.request is None and self.alive and not self.cancel and stream is not None:
+            self.play(self.index, stream.get_progress_ms() or 0, stream.is_paused())
+        # Otherwise nothing is playing, or the song about to start uses the new output.
 
     def change_volume(self, delta):
         self.volume = max(0, min(100, self.volume + delta))
@@ -443,22 +459,31 @@ class Mp3PlayerApp(Activity):
 
         self._button(0, ROW2, BTN_W, BTN_H, lv.SYMBOL.MINUS,
                      lambda: _pb.change_volume(-VOLUME_STEP))
-        self.volume_box = _panel(screen, BTN_W, ROW2, BTN_W, BTN_H, BG)
-        self.volume_label = lv.label(self.volume_box)
+        # The volume box is also the DAC / speaker switch.
+        self.volume_box, self.volume_label = self._button(BTN_W, ROW2, BTN_W, BTN_H, "",
+                                                          self._switch_output)
         self.volume_label.set_style_text_font(lv.font_montserrat_20, 0)
         self.volume_label.set_style_text_color(lv.color_hex(0xFFFFFF), 0)
         self.volume_label.align(lv.ALIGN.CENTER, 0, -10)
         self.output_label = lv.label(self.volume_box)  # where the sound goes
         self.output_label.set_style_text_font(lv.font_montserrat_16, 0)
         self.output_label.set_style_text_color(lv.color_hex(ACCENT), 0)
-        self.output_label.set_text("AUX" if downmix.AUX else "SPK")
-        self.output_label.align(lv.ALIGN.CENTER, 0, 14)
+        self._show_output()
         self._button(2 * BTN_W, ROW2, BTN_W, BTN_H, lv.SYMBOL.PLUS,
                      lambda: _pb.change_volume(VOLUME_STEP))
         self._button(3 * BTN_W, ROW2, BTN_W, BTN_H, lv.SYMBOL.DIRECTORY,
                      lambda: self.open_browser(), 0x004080)
 
         self.setContentView(screen)
+
+    def _switch_output(self):
+        _pb.switch_output()
+        self._show_output()
+
+    def _show_output(self):
+        self.output_label.set_text(lv.SYMBOL.AUDIO + " DAC" if downmix.is_aux()
+                                   else lv.SYMBOL.VOLUME_MAX + " SPK")
+        self.output_label.align(lv.ALIGN.CENTER, 0, 14)
 
     def _info_line(self, y, h, font, color):
         # One line of song info in its own fixed strip, so a change only redraws that strip.
