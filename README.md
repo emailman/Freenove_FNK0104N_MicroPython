@@ -344,6 +344,10 @@ to landscape. It takes fixed 20 ms steps and catches up when the screen is slowe
 The funnel and the path are pixels in an RGB565 buffer shown by an `lv.image`, and the path is
 erased by copying a clean picture back. Pixels are written with `view[a:b][:] = data`: MicroPython's
 plain `view[a:b] = data` also moves everything after the slice, which took 11 ms per dot.
+While the ball is in the funnel, `funnel_tone.py` plays a sine tone on the onboard speaker that
+rises from 220 to 880 Hz as the ball nears the hole, and stops when it falls in. A thread keeps
+170 ms of sound queued, and the app collects garbage (0.15 s) when Drop Ball is tapped, so a
+collection doesn't interrupt the tone. The loudness follows MPOS's volume setting.
 
 `edu.ericm.imu1` (Tilt Maze) rolls a ball through a maze as you tilt the board. It needs a
 GY-521 (MPU-6050, 0x68) taped flat to the board on the P4 "I2C" header; the board has no IMU

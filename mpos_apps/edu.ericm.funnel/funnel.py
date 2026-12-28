@@ -13,6 +13,9 @@ later, it magically appears at the right end of the tray!
 The ball draws its path in the funnel, in its own color. The path is erased when the
 ball falls in the hole. Tap the Track button to turn the path on or off.
 
+While the ball is in the funnel, the speaker plays a tone. The closer the ball is to the
+hole, the higher the pitch! The tone stops when the ball falls in.
+
 Two things make the ball spiral:
 Gravity pulls the ball toward the hole. The funnel gets steeper near the hole, so the
 pull gets stronger there.
@@ -30,14 +33,18 @@ What changed from the turtle version:
   picture. The balls are lv.obj circles on top.
 - The physics still takes 20 ms steps. If the screen can't redraw that often, a tick
   takes 2 or more steps, so the ball's speed on screen stays right.
+- The tone is new. funnel_tone.py makes the sound.
 """
 
+import gc
 import math
 import random
 import time
 
 import lvgl as lv
 from mpos import Activity
+
+from funnel_tone import Tone  # this app's folder is on sys.path while the app loads
 
 # milliseconds between steps of the animation
 DELAY = 20
@@ -233,6 +240,7 @@ class GravityFunnel(Activity):
         self.velocity_y = 0.0
         self.return_steps = 0
         self.pen = None  # where the path has been drawn to
+        self.tone = Tone()
 
         # Where the ball is now: 'tray', 'riser', 'chute', 'funnel', or 'hole'
         self.ball_place = 'tray'
@@ -314,6 +322,9 @@ class GravityFunnel(Activity):
 
     def onResume(self, screen):
         super().onResume(screen)
+        self.tone.open()
+        if self.ball_place == 'funnel':
+            self._play_tone()
         if self.timer is None:
             self.last_ms = time.ticks_ms()
             self.timer = lv.timer_create(self._tick, DELAY, None)
@@ -323,6 +334,7 @@ class GravityFunnel(Activity):
         if self.timer is not None:
             self.timer.delete()
             self.timer = None
+        self.tone.close()
 
     # --- buttons ---------------------------------------------------------
 
@@ -331,6 +343,9 @@ class GravityFunnel(Activity):
         # Only one ball at a time: wait until the last ball is back in the tray
         if self.ball_place != 'tray':
             return
+        # Clean up memory now, while nothing is moving. It takes 0.15 seconds, and if
+        # MicroPython had to do it during the roll, the tone could skip.
+        gc.collect()
         self.ball = self.balls.pop(0)
         # Start out moving straight up
         self.velocity_x = 0.0
@@ -420,6 +435,16 @@ class GravityFunnel(Activity):
         for _ in range(steps):
             self._step()
         self.ball.show()
+        if self.ball_place == 'funnel':
+            self._play_tone()
+
+    def _play_tone(self):
+        """Play a higher pitch the closer the ball is to the hole."""
+        to_x = MIDDLE_X - self.ball.x
+        to_y = MIDDLE_Y - self.ball.y
+        from_middle = math.sqrt(to_x * to_x + to_y * to_y)
+        # 0 at the edge of the funnel, and 1 at the edge of the hole
+        self.tone.play((FUNNEL_RADIUS - from_middle) / (FUNNEL_RADIUS - HOLE_RADIUS))
 
     def _step(self):
         """Move the ball one step, wherever it is."""
@@ -504,8 +529,9 @@ class GravityFunnel(Activity):
             self._finish_roll()
 
     def _finish_roll(self):
-        """Hide the ball and erase its path. It's back in the tray 1 second later."""
+        """Hide the ball, stop its tone and erase its path. It's back in the tray 1 second later."""
         self.ball_place = 'hole'
+        self.tone.silence()
         self.return_steps = RETURN_DELAY // DELAY
         self.ball.circle.add_flag(lv.obj.FLAG.HIDDEN)
         self._erase_track()
