@@ -336,6 +336,15 @@ the spiral of quarter circles through them, scaled to fill the screen. The squar
 `lv.obj` boxes and the arcs are `lv.arc` widgets showing only their background arc, so the
 screen is only redrawn when the slider moves.
 
+`edu.ericm.funnel` (Gravity Funnel) is a port of a Python turtle program: a ball rolls up a
+riser and along a chute into a funnel seen from above, then spirals into the hole under gravity
+and friction, drawing its path in its own color. Drop Ball sends the next of ten balls, and Track
+turns the path on or off. The physics and sizes are the turtle program's; only the layout changed,
+to landscape. It takes fixed 20 ms steps and catches up when the screen is slower (~30 frames/s).
+The funnel and the path are pixels in an RGB565 buffer shown by an `lv.image`, and the path is
+erased by copying a clean picture back. Pixels are written with `view[a:b][:] = data`: MicroPython's
+plain `view[a:b] = data` also moves everything after the slice, which took 11 ms per dot.
+
 `edu.ericm.imu1` (Tilt Maze) rolls a ball through a maze as you tilt the board. It needs a
 GY-521 (MPU-6050, 0x68) taped flat to the board on the P4 "I2C" header; the board has no IMU
 of its own. The app carries its own copy of `mpu6050.py` and uses the I2C bus the board file
